@@ -17,7 +17,7 @@ from typing import Literal, Protocol
 from pydantic import ValidationError
 
 from .contracts import CalendarEvent, JumpSnapshot, MatchResult, Model, Notice, Notification, Offering, Student
-from .extract import Extraction, clean_title, extract
+from .extract import Extraction, clean_title, extract, thin
 from .llm import NoticeModel, ToolSpec
 from .match import judge
 from .requirements import requirement_status
@@ -39,7 +39,7 @@ class Services(TaskStore, Protocol):
         """없는 event_key면 아무것도 하지 않는다."""
 
     def send_notification(self, notification: Notification) -> bool:
-        """이미 보낸 notify_key면 보내지 않고 False."""
+        """이미 보낸 notify_key거나, 보낸 알림의 covers에 있던 키면 보내지 않고 False."""
 
 
 class MemoryServices(MemoryStore):
@@ -50,6 +50,7 @@ class MemoryServices(MemoryStore):
         self.notices = list(notices)
         self.events: dict[str, CalendarEvent] = {}
         self.sent: dict[str, Notification] = {}
+        self.covered: set[str] = set()
 
     def search_notices(self, query: str, since: date) -> list[Notice]:
         scored = [(alike(query, n.title), n) for n in self.notices if n.posted_at >= since]
@@ -62,9 +63,10 @@ class MemoryServices(MemoryStore):
         self.events.pop(event_key, None)
 
     def send_notification(self, notification: Notification) -> bool:
-        if notification.notify_key in self.sent:
+        if notification.notify_key in self.sent or notification.notify_key in self.covered:
             return False
         self.sent[notification.notify_key] = notification
+        self.covered.update(notification.covers)
         return True
 
 
@@ -177,8 +179,9 @@ class Desk:
 
     @property
     def blank(self) -> bool:
-        """제목 말고는 읽은 글이 없다."""
-        return not self.notice.body_text.strip() and not any(m.text and m.text.strip() for m in self.materials)
+        """제목 말고는 읽은 글이 없다. '포스터 참고'처럼 알맹이 없는 본문도 여기에 든다."""
+        body = self.notice.body_text.strip()
+        return (not body or bool(self.materials) and thin(self.notice.title, body)) and not any(m.text and m.text.strip() for m in self.materials)
 
     def use(self, name: str, values: dict) -> tuple[str, dict, str, str, bool]:
         """(모델에게 줄 결과, 확인한 입력, 까닭, 기록용 요약, 성공 여부)"""
@@ -316,7 +319,7 @@ class Desk:
         if self.extraction is None:
             raise Refused("extract_notice로 확인한 뒤에 끝낼 수 있습니다.")
         offerings = self.extraction.offerings
-        if not offerings and self.blank and self.unread:
+        if (not offerings or result == "not_activity") and self.blank and self.unread:
             raise Refused("아직 아무 자료도 읽지 않아 활동인지 알 수 없습니다.")
         if result == "not_activity":
             if any(o.claimed_points.value is not None or o.belt_tags for o in offerings):
