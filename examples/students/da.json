@@ -1,0 +1,173 @@
+{
+ "label": "학생 다 · 4학년 7학기 · 목표 RED · 면접 심화교육과 선택 점수가 부족 (가상)",
+ "student": {
+  "student_id": "da",
+  "grade": 4,
+  "registered_semesters": 7,
+  "enrollment": "enrolled",
+  "college": "공과대학",
+  "majors": ["컴퓨터인공지능학부"],
+  "extra_semester": false,
+  "graduating": false,
+  "international": false,
+  "current_belt": "BLUE",
+  "target_belt": "RED",
+  "timetable": [],
+  "events": [
+   {
+    "start": "2027-01-07T13:00:00",
+    "end": "2027-01-07T17:00:00",
+    "label": "아르바이트"
+   }
+  ]
+ },
+ "snapshot": {
+  "synced_at": "2026-12-30T15:00:00",
+  "origin": "sample",
+  "current_belt": "BLUE",
+  "total_is_estimate": false,
+  "book_count": 12,
+  "points": [
+   {
+    "point_id": "da-1",
+    "category": "취업지원프로그램",
+    "subcategory": "취업지원프로그램 참여",
+    "program_name": "2026년 하계 입사지원서 작성법 집중교육(기초2차)",
+    "points": 30,
+    "status": "approved",
+    "submitted_at": "2026-07-14",
+    "decided_at": "2026-07-20"
+   }
+  ],
+  "belt_items": [
+   {
+    "belt": "RED",
+    "section": "required",
+    "name": "취업계획서",
+    "reflected": true,
+    "details": [
+     {
+      "name": "4학년 취업계획서",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "RED",
+    "section": "required",
+    "name": "취업진로지원과 상담 1회",
+    "reflected": true,
+    "details": [
+     {
+      "name": "취업진로지원과 상담 1회",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "RED",
+    "section": "required",
+    "name": "독서감상문 3권(JBNU 권장도서 중)",
+    "reflected": true,
+    "details": [
+     {
+      "name": "독서감상문 3권",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "RED",
+    "section": "required",
+    "name": "외국어수준 5등급 이상",
+    "reflected": true,
+    "details": [
+     {
+      "name": "TOEIC 5등급",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "RED",
+    "section": "required",
+    "name": "입사지원서 클리닉 1회",
+    "reflected": true,
+    "details": [
+     {
+      "name": "입사지원서 클리닉",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "RED",
+    "section": "required",
+    "name": "NCS/기업직무적성검사 1회(정답률 40% 이상)",
+    "reflected": true,
+    "details": [
+     {
+      "name": "NCS/기업직무적성검사",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "RED",
+    "section": "required",
+    "name": "면접심화교육/면접캠프 中 1회",
+    "reflected": false,
+    "details": [
+     {
+      "name": "면접 심화교육",
+      "met": false,
+      "required": "1건",
+      "short": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "RED",
+    "section": "required",
+    "name": "AI 면접",
+    "reflected": true,
+    "details": [
+     {
+      "name": "AI 면접",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "RED",
+    "section": "elective",
+    "name": "선택 항목 중 600점 취득",
+    "reflected": false,
+    "required": "600점",
+    "short": "105점",
+    "details": [
+     {
+      "name": "직무역량 심화교육",
+      "met": true,
+      "earned": 495.0
+     }
+    ]
+   },
+   {
+    "belt": "RED",
+    "section": "total",
+    "name": "필수항목 포함 1650점 이상 취득",
+    "reflected": true,
+    "required": "1650점",
+    "details": []
+   }
+  ]
+ }
+}
