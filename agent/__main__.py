@@ -5,6 +5,8 @@ python -m agent run
 python -m agent start
 python -m agent talk --busy "2027-01-08 09:00~12:00 아르바이트"
 python -m agent follow
+python -m agent plan
+python -m agent web
 python -m agent poster
 python -m agent status 벨트이수현황.xlsx 포인트승인내역.xlsx --current BLUE --target RED
 """
@@ -15,6 +17,7 @@ import argparse
 import json
 import re
 import sys
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 
@@ -25,12 +28,15 @@ from .follow import SAVED, FileServices, follow, say_score
 from .jump_excel import JumpExcelError, build_snapshot
 from .llm import ModelError, load_env, model_from_env
 from .pipeline import Overview, latest, overview, read_notices, select
+from .plan import make_plan
 from .readers import read_file
 from .requirements import requirement_status
 from .runner import on_change, on_notice, on_select
-from .start import read_profile, start
+from .session import Session, save_excel
+from .start import PROFILE, Saved, read_profile, start, write_profile
 from .tasks import MemoryStore
 from .tools import MemoryServices
+from .web import Room, make_server
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 BELTS = ["WHITE", "YELLOW", "BLUE", "RED", "ORANGE"]
@@ -211,14 +217,70 @@ def _talk(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     return 0
 
 
+def _mine(now: datetime) -> tuple[Student, JumpSnapshot] | None:
+    """start에서 저장한 내 정보와 JUMP 자료."""
+    if not (saved := read_profile()):
+        return None
+    student, files = saved.student, [Path(f) for f in saved.files]
+    if not files:
+        return student, JumpSnapshot(synced_at=now, origin="manual", current_belt=student.current_belt)
+    # 엑셀을 언제 받았는지 알아야 그 뒤에 누른 버튼만 더한다.
+    made = min(datetime.fromtimestamp(f.stat().st_mtime).replace(microsecond=0) for f in files)
+    return student, build_snapshot([f.read_bytes() for f in files], min(made, now), student.current_belt)
+
+
+def _plan(args: argparse.Namespace) -> int:
+    offerings = _example_notices()[1]
+    if mine := None if args.example else _mine(args.now):
+        people = [("내 정보", *mine, FileServices(SAVED))]
+    else:
+        rows = [_example("students", n) for n in ("ga.json", "na.json", "da.json")]
+        people = [(d["label"], Student(**d["student"]), JumpSnapshot(**d["snapshot"]), MemoryServices()) for d in rows]
+    print(f"기준 시각 {args.now:%Y-%m-%d %H:%M} · 공지는 예시입니다.")
+    for label, student, snapshot, services in people:
+        view = overview(student, snapshot, offerings, services, args.now, point_deadline=args.deadline)
+        print(f"\n{'=' * 60}\n{label}\n\n{make_plan(student, snapshot, view, offerings, args.now, args.deadline).text}")
+    return 0
+
+
+def _web(args: argparse.Namespace) -> int:
+    """비서 화면을 연다. 내 정보가 있으면 내 자료로, 없으면 가상 학생으로 시작한다."""
+    notices, offerings = _example_notices()
+    common = dict(offerings=offerings, now=args.now, checked=len(notices))
+
+    def keep(student: Student, files: list[bytes] | None) -> None:
+        before = read_profile()
+        paths = save_excel(PROFILE.with_name("excel"), files) if files else before.files if before else []
+        write_profile(Saved(student=student, files=paths))
+
+    def begin(student: Student) -> Session:
+        keep(student, None)
+        blank = JumpSnapshot(synced_at=args.now, origin="manual", current_belt=student.current_belt)
+        return Session("내 정보", student, blank, services=FileServices(SAVED), keep=keep, **common)
+
+    sessions = {}
+    for key in ("da", "na", "ga"):
+        data = _example("students", f"{key}.json")
+        sessions[key] = Session(data["label"], Student(**data["student"]), JumpSnapshot(**data["snapshot"]), services=MemoryServices(), **common)
+    if mine := _mine(args.now):
+        sessions["me"] = Session("내 정보", *mine, services=FileServices(SAVED), keep=keep, **common)
+    server = make_server(Room(sessions, "me" if mine and not args.example else "da", begin), args.port)
+    url = f"http://localhost:{server.server_address[1]}"
+    print(f"비서 화면을 열었습니다: {url}\n공지는 예시입니다. 이 컴퓨터에서만 볼 수 있어요. 끝내려면 Ctrl+C를 누르세요.", flush=True)
+    if not args.no_open:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+    finally:
+        server.server_close()
+    return 0
+
+
 def _follow(args: argparse.Namespace) -> int:
-    saved = None if args.example else read_profile()
-    if saved:
-        student, files = saved.student, [Path(f) for f in saved.files]
-        # 엑셀을 언제 받았는지 알아야 그 뒤에 누른 버튼만 더한다.
-        made = min((datetime.fromtimestamp(f.stat().st_mtime).replace(microsecond=0) for f in files), default=args.now)
-        snapshot = build_snapshot([f.read_bytes() for f in files], min(made, args.now), student.current_belt) if files else JumpSnapshot(
-            synced_at=args.now, origin="manual", current_belt=student.current_belt)
+    if mine := None if args.example else _mine(args.now):
+        student, snapshot = mine
         if args.reset:
             SAVED.unlink(missing_ok=True)
         services = FileServices(SAVED)
@@ -309,6 +371,15 @@ def main() -> int:
     walk.add_argument("--now", type=datetime.fromisoformat, default=datetime(2026, 12, 30, 15))
     walk.add_argument("--example", action="store_true", help="내 정보가 있어도 가상 학생으로 보기")
     walk.add_argument("--reset", action="store_true", help="전에 누른 버튼을 지우고 처음부터")
+    ahead = commands.add_parser("plan", help="벨트 취득 계획 보기. 남은 항목을 언제, 무엇부터 할지 정리한다")
+    ahead.add_argument("--now", type=datetime.fromisoformat, default=datetime(2026, 12, 30, 15))
+    ahead.add_argument("--example", action="store_true", help="내 정보가 있어도 가상 학생으로 보기")
+    ahead.add_argument("--deadline", type=datetime.fromisoformat, help="이번 학기 포인트 신청 마감. 예: 2027-02-10")
+    page = commands.add_parser("web", help="비서 화면 열기. 내 정보가 없으면 가상 학생으로 보여준다")
+    page.add_argument("--now", type=datetime.fromisoformat, default=datetime(2026, 12, 30, 15))
+    page.add_argument("--example", action="store_true", help="내 정보가 있어도 가상 학생으로 시작하기")
+    page.add_argument("--port", type=int, default=8765)
+    page.add_argument("--no-open", action="store_true", help="브라우저를 자동으로 열지 않기")
     poster = commands.add_parser("poster", help="AI 모델로 포스터 하나만 읽어 보기")
     poster.add_argument("file", nargs="?", type=Path, help="이미지나 PDF. 없으면 예시 공지의 포스터를 학교 서버에서 받는다")
     read = commands.add_parser("status", help="JUMP 엑셀로 남은 요건 보기")
@@ -334,9 +405,9 @@ def main() -> int:
             print(error, file=sys.stderr)
             return 1
         return 0
-    if args.command in ("talk", "follow"):
+    if args.command in ("talk", "follow", "plan", "web"):
         try:
-            return _follow(args) if args.command == "follow" else _talk(args, parser)
+            return {"follow": _follow, "plan": _plan, "web": _web}[args.command](args) if args.command != "talk" else _talk(args, parser)
         except (JumpExcelError, OSError, ValueError) as error:
             print(f"파일을 읽지 못했습니다: {error}", file=sys.stderr)
             return 1

@@ -28,6 +28,11 @@ def read_profile(path: Path = PROFILE) -> Saved | None:
         raise ValueError(f"저장한 내 정보를 읽지 못했습니다. {path}를 지우고 다시 시작해 주세요.") from error
 
 
+def write_profile(saved: Saved, path: Path = PROFILE) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(saved.model_dump_json(indent=1), encoding="utf-8")
+
+
 def start(ask: Callable[[str], str] = input, say: Callable[[str], None] = print, path: Path = PROFILE) -> Saved:
     before = read_profile(path)
     answers = before.student.model_dump() if before else {}
@@ -41,8 +46,7 @@ def start(ask: Callable[[str], str] = input, say: Callable[[str], None] = print,
         answers[question.field] = _answer(question, f"{number}/{len(QUESTIONS) + 1}", answers.get(question.field), ask, say)
     files = _files(f"{len(QUESTIONS) + 1}/{len(QUESTIONS) + 1}", before.files if before else [], ask, say)
     saved = Saved(student=Student(**{**{k: v for k, v in answers.items() if v is not None}, "student_id": "local"}), files=files)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(saved.model_dump_json(indent=1), encoding="utf-8")
+    write_profile(saved, path)
     say(f"\n저장했어요. 이제 python -m agent talk 을 실행하면 내 정보로 말해 드려요.\n저장한 곳: {path}")
     return saved
 
