@@ -342,3 +342,58 @@ class Task(Model):
     reason: str = ""
     priority: int = 5
     source_url: str = ""
+
+
+class CalendarEvent(Model):
+    event_key: str
+    student_id: str
+    title: str
+    start: KstDatetime
+    end: KstDatetime
+    source_url: str = ""
+
+
+class Notification(Model):
+    """같은 notify_key는 한 번만 보낸다."""
+
+    notify_key: str
+    student_id: str
+    level: Literal["now", "digest"]  # now: 바로, digest: 하루 한 번 모아서
+    title: str
+    body: str = ""
+    url: str = ""
+
+
+# --- 에이전트 실행 기록 (A → B) -------------------------------------------
+
+
+class AgentStep(Model):
+    """도구를 한 번 쓴 기록. chosen_by는 이 행동을 누가 정했는지다."""
+
+    number: int
+    tool: str
+    chosen_by: Literal["model", "rules", "code"]
+    why: str = ""
+    input: dict[str, str | int] = {}
+    result: str = ""
+    ok: bool = True
+    took_ms: int = 0
+
+
+class AgentRun(Model):
+    run_id: str
+    event: Literal["notice.created", "task.selected"]
+    subject: str
+    started_at: KstDatetime
+    outcome: Literal["ready", "check_needed", "not_activity", "closed"] = "check_needed"
+    summary: str = ""
+    steps: list[AgentStep] = []
+    offerings: list[Offering] = []
+    problems: list[str] = []  # 읽지 못한 자료
+    notified: list[str] = []
+    task_keys: list[str] = []
+    event_keys: list[str] = []
+    model: str | None = None  # 실제로 답을 받은 모델. 규칙으로만 처리했으면 None
+    input_tokens: int = 0
+    output_tokens: int = 0
+    took_ms: int = 0

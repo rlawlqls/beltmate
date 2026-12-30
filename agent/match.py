@@ -293,12 +293,12 @@ def _deadline(offering: Offering, now: datetime, reasons: list[str]) -> Check:
             return "fail"
         return "unknown"
     if closes.value < now:
-        reasons.append(f"{_say(closes.value)}에 신청이 끝났습니다.")
+        reasons.append(f"{say_when(closes.value)}에 신청이 끝났습니다.")
         return "fail"
     if opens.confirmed and opens.value > now:
-        reasons.append(f"{_say(opens.value)}부터 {_say(closes.value)}까지 신청할 수 있습니다.")
+        reasons.append(f"{say_when(opens.value)}부터 {say_when(closes.value)}까지 신청할 수 있습니다.")
     else:
-        reasons.append(f"{_say(closes.value)}까지 신청할 수 있습니다.")
+        reasons.append(f"{say_when(closes.value)}까지 신청할 수 있습니다.")
     return "pass"
 
 
@@ -307,6 +307,6 @@ def _too_old(offering: Offering, today: date) -> bool:
     return offering.posted_at is not None and (today - offering.posted_at).days > limit
 
 
-def _say(moment: datetime) -> str:
+def say_when(moment: datetime) -> str:
     clock = "" if moment.time() in (time(0), time(23, 59)) else f" {moment:%H:%M}"
     return f"{moment.month}월 {moment.day}일({'월화수목금토일'[moment.weekday()]}){clock}"

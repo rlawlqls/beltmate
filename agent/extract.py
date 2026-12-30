@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Sequence
 from datetime import date, datetime, time
 from urllib.parse import urlsplit
 
@@ -25,8 +26,12 @@ class Extraction(Model):
     problems: list[str] = []
 
 
-def extract(notice: Notice, load: Loader | None = None, model: NoticeModel | None = None) -> Extraction:
+def extract(
+    notice: Notice, load: Loader | None = None, model: NoticeModel | None = None, problems: Sequence[str] = ()
+) -> Extraction:
+    """problems에는 이미 읽어 본 자료에서 생긴 문제를 넣는다."""
     bundle = collect(notice, load, model)
+    bundle.problems = [*problems, *bundle.problems]
     kind = _kind(notice, bundle)
     problems = list(bundle.problems)
     offerings = [_finish(o, notice, bundle, kind) for o in _by_rules(notice, bundle, kind)]

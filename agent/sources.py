@@ -56,35 +56,42 @@ def _add(bundle, name, kind, text, url, load, model, seen) -> None:
         if load is None:
             bundle.problems.append(f"{name}: 아직 읽지 않았습니다.")
             return
-        try:
-            data = load(url)
-        except FetchError as error:
-            bundle.problems.append(f"{name}: {error}")
-            return
-        digest = hashlib.sha256(data).hexdigest()
-        if digest in seen:
-            return
-        seen.add(digest)
-        result = read_file(name, data)
-        if result.problem:
-            bundle.problems.append(result.problem)
-        text = _with_images(bundle, name, result, model)
+        text, problems = read_material(name, url, load, model, seen)
+        bundle.problems += problems
     if text and text.strip():
         bundle.sources.append(Source(name, kind, _tidy(text)))
 
 
-def _with_images(bundle: Bundle, name: str, result: ReadResult, model: NoticeModel | None) -> str:
+def read_material(
+    name: str, url: str, load: Loader, model: NoticeModel | None = None, seen: set[str] | None = None
+) -> tuple[str, list[str]]:
+    """포스터나 첨부 하나를 내려받아 (글, 읽지 못한 이유)를 돌려준다. seen에 있는 같은 파일은 건너뛴다."""
+    try:
+        data = load(url)
+    except FetchError as error:
+        return "", [f"{name}: {error}"]
+    if seen is not None:
+        digest = hashlib.sha256(data).hexdigest()
+        if digest in seen:
+            return "", []
+        seen.add(digest)
+    result = read_file(name, data)
+    problems = [result.problem] if result.problem else []
+    return _with_images(problems, name, result, model), problems
+
+
+def _with_images(problems: list[str], name: str, result: ReadResult, model: NoticeModel | None) -> str:
     if not result.images:
         return result.text
     if model is None:
-        bundle.problems.append(f"{name}: 이미지라서 AI 모델 없이는 읽을 수 없습니다.")
+        problems.append(f"{name}: 이미지라서 AI 모델 없이는 읽을 수 없습니다.")
         return result.text
     if len(result.images) >= MAX_TILES:
-        bundle.problems.append(f"{name}: 이미지가 길어 일부만 읽었을 수 있습니다.")
+        problems.append(f"{name}: 이미지가 길어 일부만 읽었을 수 있습니다.")
     try:
         return f"{result.text}\n{model.read_images(result.images)}".strip()
     except ModelError as error:
-        bundle.problems.append(f"{name}: {error}")
+        problems.append(f"{name}: {error}")
         return result.text
 
 
