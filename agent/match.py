@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 
 from .contracts import (
     Check,
@@ -16,15 +18,18 @@ from .contracts import (
     MatchChecks,
     MatchResult,
     Offering,
+    PointRecord,
     RequirementStatus,
+    Role,
     Session,
     Student,
 )
-from .extract import _grades
+from .extract import _grades, clean_title, words
+from .profile import settle
 from .requirements import fills_of, requirement_status
 from .rules import activities, belt_rule, belts_before, code_of
 
-_DAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+DAYS = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
 _VERDICTS = ("RECOMMEND", "CHECK_NEEDED", "REFERENCE", "NOT_FIT", "CLOSED")
 _KINDS = {"required": 0, "elective": 1, "total": 2}
 
@@ -44,7 +49,8 @@ def judge(
 ) -> MatchResult:
     why: dict[str, list[str]] = {"requirement": [], "eligibility": [], "schedule": [], "deadline": []}
     confirm = list(offering.to_confirm)
-    fill, requirement = _requirement(student, snapshot, status, offering, why["requirement"], confirm)
+    before, counted = taken(snapshot, offering)
+    fill, requirement = _requirement(student, snapshot, status, offering, why["requirement"], confirm, before, counted)
     eligibility = _eligibility(student, offering, why["eligibility"], confirm)
     schedule = _schedule(student, offering, now, why["schedule"], confirm)
     if schedule != "fail" and (lines := overlaps(offering, chosen, now)):
@@ -70,7 +76,8 @@ def judge(
     reasons = [line for name, lines in why.items() if not excluded or getattr(checks, name) == "fail" for line in lines]
     return MatchResult(
         student_id=student.student_id, offering_id=offering.offering_id, name=offering.name, verdict=verdict,
-        fills=fill, checks=checks, reasons=reasons, warnings=offering.warnings,
+        fills=fill, role=_role(student, status, offering, fill, requirement, counted or bool(before) and _times(before) < 2),
+        taken=[_said(r) for r in before], checks=checks, reasons=reasons, warnings=offering.warnings,
         to_confirm=[] if excluded else list(dict.fromkeys(confirm)),
         apply_open_at=offering.apply_open_at.value if offering.apply_open_at.confirmed else None,
         apply_close_at=offering.apply_close_at.value if offering.apply_close_at.confirmed else None,
@@ -87,7 +94,7 @@ def _order(result: MatchResult) -> tuple:
 # --- 요건 -----------------------------------------------------------------
 
 
-def _requirement(student, snapshot, status, offering, reasons, confirm) -> tuple[Fill | None, Check]:
+def _requirement(student, snapshot, status, offering, reasons, confirm, before, counted) -> tuple[Fill | None, Check]:
     belt, code = status.belt, offering.activity_code
     points = offering.claimed_points.value
     total_short = status.total.need is None or status.total.need > 0
@@ -98,7 +105,7 @@ def _requirement(student, snapshot, status, offering, reasons, confirm) -> tuple
         confirm.append("포인트를 주는지 공지에 적혀 있지 않습니다. 주관 부서에 확인해 주세요.")
         reasons.append("총점이 모자라 참고로 보여드립니다.")
         return None, "unknown"
-    if _already_counted(snapshot, offering):
+    if counted:
         reasons.append("이미 포인트를 신청했거나 받은 활동입니다.")
         return None, "fail"
 
@@ -143,18 +150,106 @@ def _requirement(student, snapshot, status, offering, reasons, confirm) -> tuple
         check = "unknown"
     if best.kind == "required" and not _long_enough(offering, confirm):
         check = "unknown"
+    # 두 번 넘게 승인된 활동은 다시 들어도 인정된다는 뜻이다.
+    if (times := _times(before)) >= 2:
+        reasons.append(f"전에도 {times}번 인정된 활동입니다.")
+    elif before and best.kind != "required":
+        # 다시 들어도 승인된 기록이 있어 제외하지는 않는다.
+        confirm.append(f"전에 들은 활동으로 보입니다({_said(before[0])}). 다시 들어도 포인트가 인정되는지 확인해 주세요.")
+        check = "unknown"
     return best, check
+
+
+def _role(student, status, offering, fill: Fill | None, requirement: Check, known: bool) -> Role:
+    if fill and fill.kind == "required":
+        return "required"
+    if known:
+        return "taken"
+    if fill:  # 여러 번 인정된 활동도 여기로 온다.
+        return fill.kind
+    if _helps_later(student, status.belt, offering.activity_code):
+        return "later"
+    codes = {spec["id"]: spec["codes"] for spec in belt_rule(status.belt)["required"]}
+    if any(offering.activity_code in codes[i.item_id] and i.status in ("done", "waiting") for i in status.items):
+        return "done"
+    return "unknown" if requirement == "unknown" else "none"
 
 
 def _worth(points: float | None) -> str:
     return "점수를 확인해야 하는 활동" if points is None else f"{points:g}점"
 
 
-def _already_counted(snapshot: JumpSnapshot, offering: Offering) -> bool:
-    return any(
-        record.offering_id == offering.offering_id and record.status in ("submitted", "approved")
-        for record in snapshot.points
-    )
+def taken(snapshot: JumpSnapshot, offering: Offering) -> tuple[list[PointRecord], bool]:
+    """(전에 들은 같은 활동의 기록, 바로 이 활동의 포인트를 이미 신청했거나 받았는지). 최근 기록부터."""
+    before, counted = [], False
+    names = {core(n) for n in (offering.name, *offering.old_names)}
+    for record in snapshot.points:
+        if record.status not in ("submitted", "approved"):
+            continue
+        if record.offering_id == offering.offering_id:
+            counted = True
+        elif not _alike(names, core(record.program_name)):
+            continue
+        elif offering.kind == "survey" and _other_term(record.program_name, offering.name):
+            continue  # 해마다 하는 조사는 해마다 새로 참여한다.
+        elif record.submitted_at and offering.posted_at and offering.posted_at <= record.submitted_at <= offering.posted_at + _ONE_TERM:
+            # 공지가 올라온 뒤의 기록이다. 학기나 차수가 다르면 다른 때에 들은 것이다.
+            same = _round_numbers(record.program_name) == _round_numbers(offering.name)
+            same = same and not _other_term(record.program_name, offering.name)
+            counted |= same
+            if not same:
+                before.append(record)
+        else:
+            before.append(record)
+    return sorted(before, key=lambda r: r.submitted_at or date.min, reverse=True), counted
+
+
+_ONE_TERM = timedelta(days=180)
+ROUND_WORD = r"제?\s*(\d{1,2})\s*(?:회차|차수|차|기)(?![가-힣])"
+
+
+@lru_cache(maxsize=4096)
+def core(name: str) -> str:
+    """연도, 학기, 차수, 안내하는 말을 뺀 이름."""
+    text = re.sub(r"(?<!\d)(?:20)?\d\d\s*(?:학\s*년도|년도|년)|(?<!\d)20\d\d(?!\d)|[12]\s*학기|[상하]반기|[동하]계|(?:여름|겨울)\s*방학", " ", clean_title(name))
+    return re.sub(r"[^0-9A-Za-z가-힣]", "", words(re.sub(ROUND_WORD, " ", text))).upper()
+
+
+@lru_cache(maxsize=4096)
+def _round_numbers(name: str) -> frozenset[str]:
+    return frozenset(re.findall(ROUND_WORD, name))
+
+
+@lru_cache(maxsize=4096)
+def _terms(name: str) -> tuple[frozenset[str], frozenset[str]]:
+    halves = frozenset("1" if t[0] in "1상" else "2" for t in re.findall(r"[12]\s*학기|[상하]반기", name))
+    return frozenset(re.findall(r"(?<!\d)20\d\d(?!\d)", name)), halves
+
+
+def _other_term(one: str, other: str) -> bool:
+    """둘 다 연도나 학기를 적었는데 서로 다른지."""
+    return any(a and b and a != b for a, b in zip(_terms(one), _terms(other)))
+
+
+def _alike(names: set[str], other: str) -> bool:
+    """이름이 같거나, 한쪽이 다른 쪽을 거의 다 담고 있는지. '취업실전1'과 '취업실전3'처럼 숫자가 다르면 다른 활동이다."""
+    for name in names:
+        short, long = sorted((name, other), key=len)
+        if len(short) >= 4 and short == long:
+            return True
+        if len(short) >= 8 and short in long and len(short) >= 0.75 * len(long) and re.findall(r"\d+", short) == re.findall(r"\d+", long):
+            return True
+    return False
+
+
+def _times(before: list[PointRecord]) -> int:
+    return sum(r.status == "approved" for r in before)
+
+
+def _said(record: PointRecord) -> str:
+    day = record.decided_at or record.submitted_at
+    when = f"{day.year}. {day.month}. {day.day}. " if day else ""
+    return f"{when}{'승인' if record.status == 'approved' else '신청'}, {record.points:g}점"
 
 
 def _helps_later(student: Student, belt: str, code: str) -> str | None:
@@ -184,6 +279,8 @@ def _long_enough(offering: Offering, confirm: list[str]) -> bool:
 def _eligibility(student: Student, offering: Offering, reasons: list[str], confirm: list[str]) -> Check:
     rule = offering.eligibility
     if not rule.found:
+        if rule.other:
+            return _settled(student, rule.other, reasons, confirm)
         confirm.append("신청 대상을 찾지 못했습니다. 공지에서 대상을 확인해 주세요.")
         return "unknown"
     result: Check = "pass"
@@ -218,15 +315,31 @@ def _eligibility(student: Student, offering: Offering, reasons: list[str], confi
         elif student.enrollment != rule.enrollment:
             reasons.append(f"{word} 대상입니다.")
             return "fail"
-    if rule.exclude_extra_semester and (student.registered_semesters or 0) > 8:
+    if rule.exclude_extra_semester and student.extra_semester:
+        reasons.append("초과학기 학생은 신청할 수 없습니다.")
+        return "fail"
+    if rule.exclude_extra_semester and student.extra_semester is None and (student.registered_semesters or 0) > 8:
         unknown("초과학기 학생은 제외됩니다. 해당하는지 확인해 주세요.")
-    if rule.exclude_graduating and (student.grade is None or student.grade >= 4):
+    if rule.exclude_graduating and student.graduating is not False and (student.graduating or student.grade is None or student.grade >= 4):
         unknown("졸업(예정)자나 수료생은 제외됩니다. 해당하는지 확인해 주세요.")
-    for condition in rule.other:
-        unknown(f"신청 조건을 확인해 주세요: {condition}")
+    others = _settled(student, rule.other, reasons, confirm)
+    if others == "fail":
+        return "fail"
+    if others == "unknown":
+        result = "unknown"
     if result == "pass":
         reasons.append("신청 대상에 해당합니다.")
     return result
+
+
+def _settled(student: Student, conditions: list[str], reasons: list[str], confirm: list[str]) -> Check:
+    """값으로 읽지 못한 조건을 처음에 입력한 내 정보로 판단하고, 모르는 것만 묻는다."""
+    answers = [settle(student, c) for c in conditions]
+    if refused := next((text for answer, text in answers if answer == "fail"), None):
+        reasons.append(f"신청 조건에 맞지 않습니다: {refused}")
+        return "fail"
+    confirm += [f"신청 조건을 확인해 주세요: {text}" for answer, text in answers if answer is None]
+    return "pass" if all(answer == "pass" for answer, _ in answers) else "unknown"
 
 
 # --- 일정 -----------------------------------------------------------------
@@ -238,21 +351,24 @@ def _schedule(student: Student, offering: Offering, now: datetime, reasons: list
     if not offering.sessions:
         confirm.append("활동 날짜와 시간을 공지에서 확인해 주세요.")
         return "unknown"
-    if all(_end(s) < now for s in offering.sessions):
+    if all(session_end(s) < now for s in offering.sessions):
         reasons.append("활동이 이미 끝났습니다.")
         return "fail"
-    upcoming = [s for s in offering.sessions if _end(s) >= now]
+    upcoming = [s for s in offering.sessions if session_end(s) >= now]
     clashes, unclear = [], False
     for session in upcoming:
-        found, sure = _clash(student, session)
+        found, sure = clash(student, session)
         if found:
-            clashes.append(f"{_day(session.date)} {found}")
+            clashes.append(f"{say_day(session.date)} {found}")
         unclear |= not sure
     if offering.attendance_rule == "choose_one" and len(clashes) < len(upcoming):
         if unclear or offering.sessions_state == "check":
             confirm.append("선택할 회차의 시간을 확인해 주세요.")
             return "unknown"
-        reasons.append("겹치지 않는 회차가 있습니다.")
+        if student.timetable or student.events:
+            reasons.append("겹치지 않는 회차가 있습니다.")
+        else:
+            confirm.append("입력한 일정이 없어 겹치는지 확인하지 못했습니다.")
         return "pass"
     if clashes and offering.sessions_state != "check" and offering.attendance_rule != "unknown":
         reasons.append(f"내 일정과 겹칩니다: {', '.join(clashes[:3])}.")
@@ -282,7 +398,7 @@ def overlaps(offering: Offering, chosen: Sequence[Offering], now: datetime) -> l
         if not clashing or offering.attendance_rule == "choose_one" and len(clashing) < len(mine):
             continue
         days = sorted({start.date() for start in clashing})
-        lines.append(f"고른 활동 '{other.name}'과 시간이 겹칩니다: {', '.join(map(_day, days[:3]))}.")
+        lines.append(f"고른 활동 '{other.name}'과 시간이 겹칩니다: {', '.join(map(say_day, days[:3]))}.")
     return lines
 
 
@@ -291,7 +407,7 @@ def _sure_times(offering: Offering, now: datetime) -> list[tuple[datetime, datet
         return []
     return [
         (datetime.combine(s.date, s.start), datetime.combine(s.date, s.end))
-        for s in offering.sessions if s.start and s.end and _end(s) >= now
+        for s in offering.sessions if s.start and s.end and session_end(s) >= now
     ]
 
 
@@ -309,21 +425,21 @@ def blockers(student: Student, offering: Offering, now: datetime, applied: bool 
     return found
 
 
-def _day(day: date) -> str:
+def say_day(day: date) -> str:
     return f"{day.month}/{day.day}({'월화수목금토일'[day.weekday()]})"
 
 
-def _end(session: Session) -> datetime:
+def session_end(session: Session) -> datetime:
     return datetime.combine(session.date, session.end or time(23, 59))
 
 
-def _clash(student: Student, session: Session) -> tuple[str, bool]:
+def clash(student: Student, session: Session) -> tuple[str, bool]:
     """겹치는 일정 이름과, 시각을 알고 판단했는지 여부."""
     day = session.date
     busy: list[tuple[datetime, datetime, str]] = [
         (datetime.combine(day, t.start), datetime.combine(day, t.end), t.label or "수업")
         for t in student.timetable
-        if t.day == _DAYS[day.weekday()] and t.valid_from <= day <= t.valid_to
+        if t.day == DAYS[day.weekday()] and t.valid_from <= day <= t.valid_to
     ]
     first, last = datetime.combine(day, time(0)), datetime.combine(day, time(0)) + timedelta(days=1)
     busy += [(e.start, e.end, e.label or "일정") for e in student.events if e.start < last and e.end > first]
@@ -346,7 +462,7 @@ def _deadline(offering: Offering, now: datetime, reasons: list[str]) -> Check:
         return "fail"
     if not closes.confirmed:
         # 날짜가 이미 끝난 활동은 마감일을 몰라도 신청할 수 없다.
-        if offering.sessions and offering.sessions_state != "check" and all(_end(s) < now for s in offering.sessions):
+        if offering.sessions and offering.sessions_state != "check" and all(session_end(s) < now for s in offering.sessions):
             reasons.append("활동이 이미 끝났습니다.")
             return "fail"
         if _too_old(offering, now.date()):
