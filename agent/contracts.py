@@ -79,15 +79,29 @@ class EventEntry(Model):
     label: str = ""
 
 
+class Preference(Model):
+    """학생이 알려 준 취향. 회차를 고를 때만 쓰고, 이것 때문에 활동을 빼지는 않는다."""
+
+    avoid_days: list[Weekday] = []
+    like_time: Literal["morning", "afternoon", "evening"] | None = None
+
+
 class Student(Model):
     student_id: str
     grade: int | None = None
     registered_semesters: int | None = None
     enrollment: Literal["enrolled", "leave"] | None = None
+    # 처음 시작할 때 한 번 입력받는다(agent/profile.py). None이면 아직 답하지 않은 것이다.
+    college: str = ""
+    majors: list[str] = []  # 복수전공까지
+    extra_semester: bool | None = None
+    graduating: bool | None = None  # 졸업예정(마지막 학기), 졸업유예, 수료
+    international: bool | None = None
     current_belt: CurrentBelt = "NONE"
     target_belt: Belt
     timetable: list[TimetableEntry] = []
     events: list[EventEntry] = []
+    preference: Preference = Preference()
 
 
 # --- JUMP 자료 (B → A) ----------------------------------------------------
@@ -304,6 +318,12 @@ class Fill(Model):
     label: str = ""
 
 
+# 이 활동이 학생에게 어떤 뜻인지. 화면의 이름표로 쓴다.
+# required: 꼭 필요한 필수, elective: 선택 점수, total: 포인트(총점) 채우기, later: 다음 벨트에 필요,
+# done: 이미 채운 필수 항목, taken: 이미 들은 활동, none: 필요 없음, unknown: 확인 필요
+Role = Literal["required", "elective", "total", "later", "done", "taken", "none", "unknown"]
+
+
 class MatchChecks(Model):
     requirement: Check
     eligibility: Check
@@ -317,6 +337,8 @@ class MatchResult(Model):
     name: str
     verdict: Verdict
     fills: Fill | None = None
+    role: Role = "unknown"
+    taken: list[str] = []  # 전에 들은 기록. 예: "2025. 4. 2. 승인, 20점"
     checks: MatchChecks
     reasons: list[str] = []
     warnings: list[str] = []
