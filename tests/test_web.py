@@ -40,7 +40,7 @@ def web():
 
 
 def test_server_gives_the_page_and_state(web):
-    for path, word in [("/", b"BELT Mate"), ("/app.js", b"use strict"), ("/style.css", b"--b")]:
+    for path, word in [("/", b"BELT Mate"), ("/app.js", b"use strict"), ("/style.css", b"--b"), ("/icon.svg", b"<svg"), ("/icon.png", b"PNG"), ("/manifest.webmanifest", "벨트메이트".encode())]:
         code, data = web(path)
         assert code == 200 and word in data
     code, data = web("/avatar.png")

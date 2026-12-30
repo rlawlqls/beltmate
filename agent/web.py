@@ -24,6 +24,7 @@ FRONT = Path(__file__).parent.parent / "frontend"
 AVATAR = FRONT / "public" / "bello.png"  # 비서 벨로의 그림
 _FILES = {
     "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
+    "/icon.svg": ("public/icon.svg", "image/svg+xml"), "/icon.png": ("public/icon.png", "image/png"), "/manifest.webmanifest": ("public/manifest.webmanifest", "application/manifest+json"),
 }
 _SMALL, _LARGE = 100_000, 90_000_000
 _HEADERS = {

@@ -86,7 +86,7 @@ function draw() {
   if (!st) return;
   const s = st.screen;
   const item = ([v, label], size) => `<a href="#${v}" ${ui.view === v ? 'aria-current="page"' : ""}>${icon(v, size)}${label}${size === 21 && v === "acts" && s.cards.length ? `<em>${s.cards.length}</em>` : ""}</a>`;
-  $("side").innerHTML = `<div class="logo">${icon("belt", 26, 2)}BELT Mate</div>${MENU.map((m) => item(m, 21)).join("")}
+  $("side").innerHTML = `<div class="logo">BELT Mate</div>${MENU.map((m) => item(m, 21)).join("")}
     <button class="who" data-do="me"><span>${icon("user", 18)}</span><span class="grow"><p class="b">${st.mine ? "내 정보" : "가상 학생"}</p><p class="m sm">${me(s)}</p></span></button>`;
   $("tabs").innerHTML = MENU.filter(([v]) => v !== "acts").map((m) => item(m, 25)).join("");
   const box = document.activeElement?.name === "text" ? document.activeElement : null;
