@@ -8,8 +8,8 @@ JUMP에서 받은 엑셀로 남은 요건을 계산하고, 교내공지의 본�
 
 | 폴더 | 내용 | 담당 |
 | --- | --- | --- |
-| `agent/` | 요건 계산, 공지 읽기, 적합성 판단, 할 일 생성, 다음 행동 결정 | A |
-| `backend/` | 공지 수집, 저장, 할 일·일정·알림 관리 | B |
+| `agent/` | 요건 계산, 공지 읽기, 적합성 판단, 할 일 생성, 다음 행동 결정, 공지 변경 추적 | A |
+| `backend/` | 새 공지 수집, 저장, 할 일·일정·알림 관리 | B |
 | `frontend/` | 비서 화면. `agent/web.py`가 보여줌 | 함께 |
 | `examples/` | 공지 예시와 가상 학생 | 함께 |
 | `tests/` | 자동 테스트 | A |
@@ -101,6 +101,25 @@ python -m venv .venv
 
 모델이 읽은 날짜와 점수는 원문 근거에서 코드가 다시 계산합니다. 근거가 없거나 요일이 틀리면 확정하지 않고 `확인 필요`로 표시합니다. 모델에는 공지 내용만 보내고 학생 정보는 보내지 않습니다. Gemini 무료 등급에 보낸 내용은 Google이 제품 개선에 쓸 수 있으므로 이 원칙을 꼭 지킵니다.
 
+## 공지 변경 추적
+
+이미 읽은 교내공지의 마감·일정·서류가 바뀌었는지 학교 홈페이지에서 확인합니다. 원래 글이 고쳐진 것과, 같은 활동이 **새 글로 다시 올라온 것**을 모두 찾습니다. 학교 공지는 새 글로 올라오는 경우가 훨씬 많습니다. 공지 번호는 주소의 `/Board/` 뒤에 있는 숫자입니다.
+
+```powershell
+.venv\Scripts\python -m agent watch 221621
+.venv\Scripts\python -m agent watch
+.venv\Scripts\python -m agent watch --every 10
+```
+
+첫 줄은 공지를 추적 목록에 넣고, 둘째 줄은 넣어 둔 공지를 모두 다시 확인합니다. 셋째 줄은 끌 때까지 10분마다 때가 된 공지만 엽니다. 목록은 `local/notices.json`에 저장하고 `--drop 221621`로 뺍니다.
+
+- 게시판에서는 제목이 비슷한 글만 열고, 같은 활동인지 새 차수인지는 내용을 읽어 정합니다. 새 글을 찾으면 옛 글은 더 열지 않습니다.
+- 조회수처럼 본문 밖의 것이 바뀌면 지나갑니다. 글자가 바뀌었어도 신청 정보가 같으면 알리지 않습니다.
+- 내용이 바뀐 공지에서만 AI를 쓰고, 전에 읽은 포스터와 첨부는 다시 읽지 않습니다.
+- 새 파일을 읽지 못하면 세 번까지 다시 해 보고, 그래도 안 되면 전에 읽은 값을 그대로 둡니다.
+- 공지가 열리지 않아도 취소로 보지 않습니다. 하루 넘게 열리지 않으면 고른 학생에게 확인을 부탁합니다.
+- 로그인해야 보이는 취업진로처 글은 추적하지 않습니다.
+
 ## 에이전트가 하는 일
 
 새 공지가 올라오면 AI 모델이 포스터를 읽을지, 첨부를 열지, 다른 게시판에서 같은 공지를 찾을지 결과를 보며 고릅니다. 키가 없거나 모델이 멈추면 정해진 규칙이 이어받습니다.
@@ -173,12 +192,17 @@ on_select(student, snapshot, offering, services, now, known=offerings, start=고
 
 | 언제 | 함수 |
 | --- | --- |
-| 이미 읽은 공지의 내용이 바뀜(`content_hash`가 다름) | `on_change(notice, 그 공지의 저장된 활동, people, services, now, load=load, model=..., known=저장된 활동 전체)` |
+| 10분마다: 이미 읽은 공지가 고쳐지거나 새 글로 다시 올라왔는지 확인 | `check_notices(추적 목록, people, services, now, model=..., known=저장된 활동 전체)` |
+| 바뀐 공지를 직접 찾았을 때 | `on_change(notice, 그 공지의 저장된 활동, people, services, now, load=load, model=..., known=저장된 활동 전체)` |
 | 같은 활동이 새 글로 다시 올라옴 | `on_notice(..., known=저장된 활동)` |
 | 정해진 시간마다(예: 1시간) | `check_deadlines(people, 저장된 활동, services, now, lead=학생이 정한 시간, point_deadline=학기 포인트 신청 마감)` |
 | JUMP 엑셀을 새로 올림 | `on_sync(student, 새 자료, 이전 자료, 저장된 활동, services, now)` → `(overview 결과, 기록)` |
 
 - `run.changes`에 이전 값과 바뀐 값이 있습니다. 화면에 그대로 보여주면 됩니다.
+- 공지 변경 추적은 `agent/watch.py`가 맡습니다. 담당 B는 추적 목록(`Watched`)을 저장하고 `check_notices`를 정해진 시간마다 부르면 됩니다.
+  - 새 공지는 `open_notice(notice_url(번호), now)`로 열면 본문, 포스터, 첨부가 `Notice`로 나옵니다. `on_notice`로 읽은 뒤 `track(notice, run.offerings, now, run.problems)`를 추적 목록에 넣으세요. `None`이면 다시 열 수 없는 공지입니다.
+  - 돌려받은 `items`로 추적 목록을 바꿔 저장하고(새 글은 뒤에 붙습니다), `runs`마다 `run.offerings`를 저장된 활동에 반영하세요.
+  - 고른 활동이나 마감이 이틀 안인 활동은 1시간, 나머지는 6시간에 한 번만 엽니다. 활동이 끝나면 더 열지 않습니다.
 - 저장된 활동은 `run.offerings`로 바꿔 저장합니다. 다음 변경을 찾는 기준이 됩니다.
 - 캘린더 일정을 `student.events`로 다시 넣지 마세요. 자기 일정과 겹친다고 나옵니다.
 - `services`에는 `store`의 함수에 더해 `search_notices`, `upsert_calendar_event`, `delete_calendar_event`, `send_notification`이 있어야 합니다. 형식은 `agent/tools.py`의 `Services`, 예시는 `MemoryServices`입니다.

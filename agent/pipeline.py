@@ -232,6 +232,13 @@ def _base(name: str) -> str:
     return re.sub(r"[^0-9A-Za-z가-힣]|과정", "", words(rest))
 
 
+def same_title(a: str, b: str) -> bool:
+    """같은 활동을 다시 알리는 글일 수 있는지. 열어 볼 글을 고를 때만 쓴다."""
+    a, b = _base(clean_title(a)), _base(clean_title(b))
+    pairs = lambda text: {text[i:i + 2] for i in range(len(text) - 1)}
+    return a == b or 100 * len(pairs(a) & pairs(b)) >= 65 * max(len(pairs(a)), len(pairs(b)), 1)
+
+
 def _hours(offering: Offering) -> list[tuple]:
     timed = offering.sessions and all(s.start for s in offering.sessions)
     return [(s.date, s.start, s.end) for s in offering.sessions] if timed else []

@@ -7,6 +7,7 @@ python -m agent talk --busy "2027-01-08 09:00~12:00 아르바이트"
 python -m agent follow
 python -m agent plan
 python -m agent web
+python -m agent watch 221621
 python -m agent poster
 python -m agent status 벨트이수현황.xlsx 포인트승인내역.xlsx --current BLUE --target RED
 """
@@ -17,6 +18,7 @@ import argparse
 import json
 import re
 import sys
+import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +29,7 @@ from .fetch import FetchError, load
 from .follow import SAVED, FileServices, follow, say_score
 from .jump_excel import JumpExcelError, build_snapshot
 from .llm import ModelError, load_env, model_from_env
+from .notice_page import notice_url, open_notice
 from .pipeline import Overview, latest, overview, read_notices, select
 from .plan import make_plan
 from .readers import read_file
@@ -36,6 +39,7 @@ from .session import Session, save_excel
 from .start import PROFILE, Saved, read_profile, start, write_profile
 from .tasks import MemoryStore
 from .tools import MemoryServices
+from .watch import check_notices, read_watched, track, write_watched
 from .web import Room, make_server
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
@@ -296,6 +300,62 @@ def _follow(args: argparse.Namespace) -> int:
     return 0
 
 
+WATCHED = PROFILE.with_name("notices.json")
+
+
+def _watch(args: argparse.Namespace) -> int:
+    """공지를 추적 목록에 넣고, 넣어 둔 공지가 바뀌었는지 학교 홈페이지에서 확인한다."""
+    items, model = read_watched(WATCHED), model_from_env()
+    clock = lambda: datetime.now().replace(microsecond=0)
+    if mine := _mine(clock()):
+        people, services = [mine], FileServices(SAVED)
+    else:
+        rows = [_example("students", n) for n in ("ga.json", "na.json", "da.json")]
+        people, services = [(Student(**d["student"]), JumpSnapshot(**d["snapshot"])) for d in rows], MemoryServices()
+        print("내 정보가 없어 가상 학생으로 확인합니다.")
+    if args.drop:
+        gone = {notice_url(n) for n in args.drop}
+        items = [i for i in items if i.notice.url not in gone]
+        write_watched(items, WATCHED)
+    for url in map(notice_url, args.notices):
+        if any(i.notice.url == url for i in items):
+            continue
+        try:
+            notice = open_notice(url, clock())
+        except FetchError as error:
+            print(f"\n{url}\n  {error}")
+            continue
+        run = on_notice(notice, people, services, clock(), load, model, known=[o for i in items for o in i.offerings])
+        print(f"\n[추적 시작] {notice.title}\n  {run.summary}")
+        for offering in run.offerings:
+            closes = offering.apply_close_at
+            print(f"  - {offering.name} · 신청 마감 {f'{closes.value:%Y-%m-%d %H:%M}' if closes.confirmed else '확인 필요'}")
+        print("".join(f"  읽지 못함: {p}\n" for p in run.problems), end="")
+        if item := track(notice, run.offerings, clock(), run.problems):
+            items.append(item)
+            write_watched(items, WATCHED)
+    if not items:
+        print("추적하는 공지가 없습니다. 공지 번호나 주소를 함께 적어 주세요. 예: python -m agent watch 221621")
+        return 0
+    first = True
+    while True:
+        done = check_notices(items, people, services, clock(), load, model, force=first)
+        items, first = done.items, False
+        write_watched(items, WATCHED)
+        print(f"\n{clock():%Y-%m-%d %H:%M} · 추적하는 공지 {len(items)}개 중 {done.opened}개를 열었습니다. 고쳐진 글 {len(done.runs) - len(done.found)}개, 새 글로 다시 올라온 공지 {len(done.found)}개.", flush=True)
+        for run in done.runs:
+            title = next(i.notice.title for i in items if i.notice.notice_id == run.subject)
+            print(f"  [{'새 글' if run.subject in done.found else '바뀜'}] {run.subject} {title}\n    {run.summary}")
+            print("".join(f"    {c.name}: {f.text}\n" for c in run.changes for f in c.fields), end="")
+        for number in done.waiting:
+            print(f"  {number}: 읽지 못한 파일이 있어 다음에 다시 확인합니다.")
+        for number, why in done.failed.items():
+            print(f"  {number}: {why}")
+        if not args.every:
+            return 0
+        time.sleep(args.every * 60)
+
+
 def _busy(text: str) -> EventEntry:
     found = re.fullmatch(r"\s*(\d{4}-\d\d-\d\d)\s+(\d\d?:\d\d)\s*[~-]\s*(\d\d?:\d\d)\s*(.*)", text)
     if not found:
@@ -380,6 +440,10 @@ def main() -> int:
     page.add_argument("--example", action="store_true", help="내 정보가 있어도 가상 학생으로 시작하기")
     page.add_argument("--port", type=int, default=8765)
     page.add_argument("--no-open", action="store_true", help="브라우저를 자동으로 열지 않기")
+    keep = commands.add_parser("watch", help="공지가 바뀌었는지 학교 홈페이지에서 다시 확인하기")
+    keep.add_argument("notices", nargs="*", help="추적할 교내공지 번호나 주소. 없으면 넣어 둔 공지만 확인한다")
+    keep.add_argument("--every", type=int, metavar="분", help="멈출 때까지 이 간격으로 되풀이하기. 10분보다 짧게는 할 수 없다")
+    keep.add_argument("--drop", action="append", default=[], metavar="공지", help="추적을 그만둘 공지")
     poster = commands.add_parser("poster", help="AI 모델로 포스터 하나만 읽어 보기")
     poster.add_argument("file", nargs="?", type=Path, help="이미지나 PDF. 없으면 예시 공지의 포스터를 학교 서버에서 받는다")
     read = commands.add_parser("status", help="JUMP 엑셀로 남은 요건 보기")
@@ -410,6 +474,17 @@ def main() -> int:
             return {"follow": _follow, "plan": _plan, "web": _web}[args.command](args) if args.command != "talk" else _talk(args, parser)
         except (JumpExcelError, OSError, ValueError) as error:
             print(f"파일을 읽지 못했습니다: {error}", file=sys.stderr)
+            return 1
+    if args.command == "watch":
+        if args.every is not None and args.every < 10:
+            parser.error("--every는 10 이상으로 적어 주세요.")
+        try:
+            return _watch(args)
+        except KeyboardInterrupt:
+            print("\n멈췄습니다.")
+            return 0
+        except (JumpExcelError, OSError, ValueError) as error:
+            print(error, file=sys.stderr)
             return 1
     if args.command == "poster":
         try:

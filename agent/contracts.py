@@ -44,6 +44,7 @@ class Attachment(Model):
     name: str
     url: str
     text: str | None = None
+    size: str = ""  # 공지에 적힌 크기. 같은 이름으로 파일을 바꿔 올렸는지 본다.
 
 
 class Notice(Model):
