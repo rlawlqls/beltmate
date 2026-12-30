@@ -55,7 +55,12 @@ def activity_end(offering: Offering) -> datetime | None:
 def tasks_for_selection(student: Student, offering: Offering, result: MatchResult, now: datetime) -> list[Task]:
     """활동 하나를 고르면 신청 → 서류 → 참여 → 포인트 확인까지의 할 일을 만든다."""
     if result.verdict == "CLOSED":
-        raise ValueError("신청이 끝난 활동입니다.")
+        raise ValueError("취소된 활동입니다." if offering.cancelled else "신청이 끝난 활동입니다.")
+    return path_tasks(student, offering, result, now)
+
+
+def path_tasks(student: Student, offering: Offering, result: MatchResult, now: datetime) -> list[Task]:
+    """이미 고른 활동을 다시 계산할 때는 신청이 끝났어도 쓴다."""
     due = offering.apply_close_at.value if offering.apply_close_at.confirmed else None
     opens = offering.apply_open_at.value if offering.apply_open_at.confirmed else None
     unsure = "" if due else " 마감일을 공지에서 확인해 주세요."
@@ -122,6 +127,14 @@ def point_task(student: Student, offering: Offering, now: datetime) -> Task:
         due_at=end + timedelta(days=REVIEW_DAYS) if end else None,
         reason=reason, priority=5, source_url=offering.source_url,
     )
+
+
+def cancel_tasks(store: TaskStore, tasks: list[Task], reason: str) -> list[str]:
+    """남은 할 일만 닫는다. 이미 끝낸 일은 기록으로 남긴다."""
+    todo = [t for t in tasks if t.status == "todo"]
+    for task in todo:
+        store.upsert_task(task.model_copy(update={"status": "cancelled", "reason": reason}))
+    return [t.task_key for t in todo]
 
 
 def save(store: TaskStore, tasks: list[Task]) -> dict[str, list[str]]:

@@ -280,6 +280,9 @@ def _clash(student: Student, session: Session) -> tuple[str, bool]:
 
 def _deadline(offering: Offering, now: datetime, reasons: list[str]) -> Check:
     opens, closes = offering.apply_open_at, offering.apply_close_at
+    if offering.cancelled:
+        reasons.append("취소된 활동입니다.")
+        return "fail"
     if offering.closed:
         reasons.append("모집이 마감된 공지입니다.")
         return "fail"

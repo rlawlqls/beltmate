@@ -102,7 +102,7 @@ def test_same_notice_twice_sends_and_creates_nothing_new():
     chosen = first.offerings[2]
     on_select(student_b(), snapshot_b(), chosen, services, NOW)
     saved = (len(services.sent), len(services.tasks), len(services.events))
-    assert saved == (1, 3, 5)
+    assert saved == (1, 3, 6)  # 신청 마감 1개와 수업 5회
     again = on_notice(CAREER, people(), services, NOW)
     second = on_select(student_b(), snapshot_b(), chosen, services, NOW)
     assert not again.notified and not second.task_keys
@@ -249,7 +249,7 @@ def test_unsure_dates_do_not_reach_the_calendar():
     services = MemoryServices()
     offering = on_notice(NOTICES["221572"], people(), services, NOW).offerings[0]
     on_select(student_a(), snapshot_a(), offering.model_copy(update={"sessions_state": "check"}), services, NOW)
-    assert services.tasks and not services.events
+    assert services.tasks and [e.title for e in services.events.values()] == [f"[신청 마감] {offering.name}"]
 
 
 # --- Claude 연결 -------------------------------------------------------------

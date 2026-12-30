@@ -26,7 +26,7 @@ python -m venv .venv
 .venv\Scripts\python -m pytest
 ```
 
-`demo`는 가상 학생의 남은 요건과 추천을, `run`은 에이전트가 공지를 조사하는 과정을 보여줍니다. `run --live`는 예시 공지의 포스터와 첨부를 학교 서버에서 받아 직접 읽습니다.
+`demo`는 가상 학생의 남은 요건과 추천을, `run`은 에이전트가 공지를 조사하고 바뀐 공지에 대응하는 과정을 보여줍니다. `run --live`는 예시 공지의 포스터와 첨부를 학교 서버에서 받아 직접 읽습니다.
 
 내 JUMP 엑셀로 남은 요건을 보려면 파일을 `local/`에 두고 실행합니다. 이 폴더는 깃에 올라가지 않습니다.
 
@@ -77,7 +77,19 @@ run.steps       # 화면에 보여줄 활동 기록
 on_select(student, snapshot, offering, services, now)   # select 대신 쓰면 캘린더 일정까지 저장
 ```
 
-- `services`에는 `store`의 함수에 더해 `search_notices`, `upsert_calendar_event`, `send_notification`이 있어야 합니다. 형식은 `agent/tools.py`의 `Services`, 예시는 `MemoryServices`입니다.
+공지가 바뀌거나 시간이 지났을 때는 아래 함수를 부릅니다. 바뀐 활동의 할 일과 일정을 고치고, 관련 있는 학생에게만 알립니다.
+
+| 언제 | 함수 |
+| --- | --- |
+| 이미 읽은 공지의 내용이 바뀜(`content_hash`가 다름) | `on_change(notice, 그 공지의 저장된 활동, people, services, now, load=load, model=...)` |
+| 같은 활동이 새 글로 다시 올라옴 | `on_notice(..., known=저장된 활동)` |
+| 정해진 시간마다(예: 1시간) | `check_deadlines(people, 저장된 활동, services, now, lead=학생이 정한 시간)` |
+| JUMP 엑셀을 새로 올림 | `on_sync(student, 새 자료, 이전 자료, 저장된 활동, services, now)` → `(overview 결과, 기록)` |
+
+- `run.changes`에 이전 값과 바뀐 값이 있습니다. 화면에 그대로 보여주면 됩니다.
+- 저장된 활동은 `run.offerings`로 바꿔 저장합니다. 다음 변경을 찾는 기준이 됩니다.
+- 캘린더 일정을 `student.events`로 다시 넣지 마세요. 자기 일정과 겹친다고 나옵니다.
+- `services`에는 `store`의 함수에 더해 `search_notices`, `upsert_calendar_event`, `delete_calendar_event`, `send_notification`이 있어야 합니다. 형식은 `agent/tools.py`의 `Services`, 예시는 `MemoryServices`입니다.
 - `known`에는 이미 저장한 활동을 넣습니다. 제목을 바꿔 다시 올린 공지를 알아보는 데 씁니다.
 - 같은 공지로 다시 불러도 알림과 할 일은 늘지 않지만 모델 비용은 다시 듭니다. 새 공지에만 부르세요.
 - `store`에는 `list_tasks(student_id, offering_id=None)`와 `upsert_task(task)`가 있어야 합니다. `agent/tasks.py`의 `MemoryStore`가 예시입니다.

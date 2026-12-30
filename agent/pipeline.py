@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 
 from .contracts import JumpSnapshot, MatchResult, Model, Notice, Offering, RequirementStatus, Student, Task
 from .extract import Extraction, extract
@@ -30,14 +30,14 @@ def read_notices(notices: list[Notice], load: Loader | None = None, model: Notic
 
 
 def latest(offerings: list[Offering]) -> list[Offering]:
-    """같은 프로그램을 여러 번 공지했으면 가장 최근 공지만 남긴다. 화면과 select에는 이 결과를 쓴다.
+    """같은 프로그램을 여러 번 공지했으면 가장 최근에 올라온 공지만 남긴다. 화면과 select에는 이 결과를 쓴다.
 
     제목을 바꿔 다시 올린 공지도 부서, 활동 시간, 점수가 같으면 같은 프로그램이다.
     먼저 올라온 공지의 program_key를 이어받아 이미 만든 할 일과 연결이 끊기지 않게 한다.
     """
     newest: dict[str, Offering] = {}
     keys: dict[tuple, str] = {}
-    for offering in sorted(offerings, key=lambda o: _number(o.notice_id)):
+    for offering in sorted(offerings, key=lambda o: (o.posted_at or date.min, _number(o.notice_id))):
         key = offering.program_key
         if offering.sessions and all(s.start for s in offering.sessions):
             times = tuple((s.date, s.start, s.end) for s in offering.sessions)
@@ -67,7 +67,7 @@ def overview(
     matches = match(student, snapshot, current, now)
     tasks = store.list_tasks(student.student_id)
     chosen = {t.program_key for t in tasks if t.program_key and t.status != "cancelled"}
-    joined = [o for o in current if o.program_key in chosen]
+    joined = [o for o in current if o.program_key in chosen and not o.cancelled]
     actions = next_actions(student, snapshot, status, joined, now, point_deadline)
     save(store, actions.tasks)
     _link(status, matches, current, store.list_tasks(student.student_id))
