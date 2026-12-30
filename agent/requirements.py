@@ -98,12 +98,16 @@ def _from_jump(
     earned = snapshot.total_points
     if total_item.reflected:
         need = 0.0
+        if earned is not None and earned < total_min:  # 승인내역에 빠진 점수가 있다. 채운 것은 알지만 몇 점인지는 모른다.
+            confirm.append(f"총점은 JUMP에서 {total_min:,g}점을 채웠지만, 승인내역 계산은 {earned:,g}점입니다. JUMP를 따릅니다.")
+            earned = None
     elif total_item.short:
         need = number_of(total_item.short)
+        if earned is not None and not snapshot.total_is_estimate and earned != total_min - need:
+            confirm.append(f"총점이 JUMP는 {total_min - need:,g}점, 승인내역 계산은 {earned:,g}점입니다. JUMP를 따릅니다.")
+        earned = total_min - need
     else:
         need = None if earned is None else max(total_min - earned, 0)
-    if earned is None and need is not None and not total_item.reflected:
-        earned = total_min - need
     return _assemble(
         student, snapshot, belt, required, elective,
         TotalStatus(earned=earned, min=total_min, need=need), "excel", confirm,
@@ -215,7 +219,7 @@ class _Calculated:
 def _assemble(student, snapshot, belt, required, elective, total, origin, confirm) -> RequirementStatus:
     if total.need is None:
         confirm.append("총점을 알 수 없습니다. 포인트 승인내역 엑셀을 올려 주세요.")
-    elif snapshot.total_is_estimate and total.earned is not None:
+    elif snapshot.total_is_estimate and total.earned is not None and total.earned == snapshot.total_points:
         confirm.append(
             f"총점에 독서감상문 {snapshot.book_count}권을 권당 15점으로 추정해 더했습니다."
             if snapshot.book_count
