@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, time
 from itertools import groupby
 from typing import Literal
@@ -53,6 +53,7 @@ class Message(Model):
     pick: str | None = None  # 권하는 offering_id
     buttons: list[Button] = []
     source_url: str = ""
+    dismissed: bool = False  # 관심 없다고 한 공지
 
     @property
     def text(self) -> str:
@@ -76,14 +77,18 @@ class Briefing(Model):
 
 
 def tell(
-    student: Student, snapshot: JumpSnapshot, offerings: Sequence[Offering], now: datetime, chosen: Sequence[Offering] = ()
+    student: Student, snapshot: JumpSnapshot, offerings: Sequence[Offering], now: datetime, chosen: Sequence[Offering] = (),
+    prefer: Mapping[str, str] | None = None,
 ) -> list[Message]:
-    """공지마다 하나씩, 중요한 것부터 돌려준다. offerings에는 latest를 거친 활동을, chosen에는 이미 고른 활동을 넣는다."""
+    """공지마다 하나씩, 중요한 것부터 돌려준다. offerings에는 latest를 거친 활동을, chosen에는 이미 고른 활동을 넣는다.
+
+    prefer에 계획(plan.py)의 prefer를 넣으면 계획과 같은 회차를 권한다.
+    """
     status = requirement_status(student, snapshot)
     messages = []
     for _, group in groupby(sorted(offerings, key=lambda o: o.notice_id), key=lambda o: o.notice_id):
         rows = [(o, judge(student, snapshot, status, o, now, chosen)) for o in group]
-        messages.append(_message(student, status, rows, now, {o.program_key for o in chosen}))
+        messages.append(_message(student, status, rows, now, {o.program_key for o in chosen}, prefer or {}))
     return sorted(messages, key=lambda m: (m.quiet, _ORDER.index(m.role)))
 
 
@@ -114,7 +119,7 @@ def briefing(messages: Sequence[Message], checked: int | None = None) -> Briefin
 Row = tuple[Offering, MatchResult]
 
 
-def _message(student: Student, status: RequirementStatus, rows: list[Row], now: datetime, chosen: set[str]) -> Message:
+def _message(student: Student, status: RequirementStatus, rows: list[Row], now: datetime, chosen: set[str], prefer: Mapping[str, str]) -> Message:
     usable = [r for r in rows if r[1].verdict in _OPEN]
     offering, result = min(usable or rows, key=lambda r: (_ORDER.index(r[1].role), r[1].verdict != "RECOMMEND"))
     # 고를 수 있는 것과 시간만 겹치는 것을 보여주고, 끝났거나 필요 없는 회차는 개수만 말한다.
@@ -125,7 +130,8 @@ def _message(student: Student, status: RequirementStatus, rows: list[Row], now: 
     picked = any(o.program_key in chosen for o, _ in rows)
     # 꼭 필요한 활동은 시간이 겹쳐도 알려야 일정을 바꿀지 정할 수 있다.
     blocked = not usable and result.role == "required" and any(o.state == "clash" for o in options)
-    quiet = picked or not (usable or blocked) or result.role in ("later", "taken", "done", "none")
+    gone = not picked and all(o.program_key in student.dismissed for o, _ in rows)
+    quiet = picked or gone or not (usable or blocked) or result.role in ("later", "taken", "done", "none")
 
     name = _title(shown, rounds)
     lines = [f"{offering.organizer}에서 '{name}' 공지를 올렸어요." if offering.organizer else f"'{name}' 공지가 올라왔어요."]
@@ -133,6 +139,9 @@ def _message(student: Student, status: RequirementStatus, rows: list[Row], now: 
     pick, buttons = None, []
     if picked:
         lines.append("이미 고르신 활동이에요.")
+    elif gone:
+        lines.append("관심 없다고 하셔서 알리지 않았어요.")
+        buttons = [Button(label="되돌리기", action="restore", offering_id=offering.offering_id)]
     elif result.verdict == "REFERENCE":
         lines.append("포인트를 준다는 말이 공지에 없어서 알리지 않았어요.")
     elif not usable and result.role not in ("later", "taken", "done", "none"):
@@ -143,7 +152,7 @@ def _message(student: Student, status: RequirementStatus, rows: list[Row], now: 
         same = rounds or len(shown) == 1
         if hidden := len(rows) - len(shown):
             lines.append(f"이 공지의 다른 {hidden}개는 신청이 끝났거나 지금 필요하지 않아서 뺐어요.")
-        pick, why = _pick(student, options, same)
+        pick, why = _pick(student, options, same, prefer)
         lines += why
         if pick:
             offering, result = next(r for r in rows if r[0].offering_id == pick)
@@ -156,7 +165,7 @@ def _message(student: Student, status: RequirementStatus, rows: list[Row], now: 
         buttons = _buttons(options, pick, same)
     return Message(
         notice_id=offering.notice_id, student_id=student.student_id, role=result.role, label=LABELS[result.role], quiet=quiet,
-        name=name, lines=lines, options=options, pick=pick, source_url=offering.source_url,
+        name=name, lines=lines, options=options, pick=pick, source_url=offering.source_url, dismissed=gone,
         buttons=[*buttons, Button(label="공지 보기", action="open_notice")],
     )
 
@@ -253,7 +262,7 @@ def _state(student: Student, sessions: list[Session], offering: Offering) -> dic
     return dict(state="good", note="비어 있는 시간이에요." if _has_schedule(student) else "")
 
 
-def _pick(student: Student, options: list[Option], same: bool) -> tuple[str | None, list[str]]:
+def _pick(student: Student, options: list[Option], same: bool, prefer: Mapping[str, str]) -> tuple[str | None, list[str]]:
     """되는 회차 가운데 하나를 권한다. 일정을 모르면 고르지 않고 물어본다."""
     if len(options) < 2:
         when, state = options[0].when, options[0].state
@@ -270,6 +279,8 @@ def _pick(student: Student, options: list[Option], same: bool) -> tuple[str | No
     best = min(good, key=lambda o: (_dislike(student, o), o.start or datetime.max))
     if len(good) == 1:
         return best.offering_id, [f"{best.label} 어떠세요? 시간이 되는 회차가 이것뿐이에요."]
+    if planned := next((o for o in good if o.offering_id in prefer), None):
+        return planned.offering_id, [f"{planned.label} 어떠세요? {prefer[planned.offering_id]}"]
     others = [o for o in good if o is not best]
     if _dislike(student, best) < min(_dislike(student, o) for o in others):
         return best.offering_id, [f"{best.label} 어떠세요? 말씀하신 취향({_likes(student)})에 맞춰 골랐어요."]
@@ -311,7 +322,7 @@ def _buttons(options: list[Option], pick: str | None, same: bool) -> list[Button
     able = list({o.offering_id: o for o in reversed(able)}.values())[::-1]  # 활동 하나에 버튼 하나
     many = len(options) > 1
     buttons = [Button(label=f"{o.label}{'로' if same else ''} 할게요" if many else "할게요", action="select", offering_id=o.offering_id) for o in able[:4]]
-    return [*buttons, Button(label="관심 없어요", action="dismiss")]
+    return [*buttons, Button(label="관심 없어요", action="dismiss", offering_id=options[0].offering_id)]
 
 
 def _has_schedule(student: Student) -> bool:

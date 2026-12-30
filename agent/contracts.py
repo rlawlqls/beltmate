@@ -102,6 +102,7 @@ class Student(Model):
     timetable: list[TimetableEntry] = []
     events: list[EventEntry] = []
     preference: Preference = Preference()
+    dismissed: list[str] = []  # 관심 없다고 한 활동의 program_key. 다시 알리지 않는다.
 
 
 # --- JUMP 자료 (B → A) ----------------------------------------------------
@@ -435,7 +436,7 @@ class Task(Model):
     done_at: KstDatetime | None = None  # 버튼을 누른 때. 그 뒤에 받은 엑셀인지 견준다.
 
 
-ButtonAction = Literal["select", "dismiss", "open_notice", "applied", "attended", "claimed", "approved", "missed", "undo"]
+ButtonAction = Literal["select", "dismiss", "open_notice", "applied", "attended", "claimed", "approved", "missed", "undo", "restore"]
 
 
 class Button(Model):
