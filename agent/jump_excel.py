@@ -187,6 +187,7 @@ def build_snapshot(
         total_is_estimate=estimate,
         book_count=books if belt_items else None,
         points=points or [],
+        points_loaded=points is not None,
         belt_items=belt_items,
     )
 
