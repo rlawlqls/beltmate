@@ -240,6 +240,13 @@ def test_model_points_without_evidence_are_not_confirmed():
     assert read(points=DraftValue(value="30", quote="큰사람포인트 20점")).claimed_points.state == "check"
 
 
+@pytest.mark.parametrize("value, state", [("10", "stated"), ("20", "check")])
+def test_model_points_quoted_with_a_prize(value, state):
+    both = "참여시 큰사람포인트 10점 부여, 입상시 큰사람포인트 20점 부여"
+    points = extract(make(BODY + "\n" + both), model=FakeModel(draft(points=DraftValue(value=value, quote=both)))).offerings[0].claimed_points
+    assert points.state == state
+
+
 def test_model_failure_falls_back_to_rules():
     result = extract(make(BODY), model=FakeModel(error=ModelError("모델 호출에 실패했습니다.")))
     assert result.offerings[0].extracted_by == "rules" and result.offerings[0].apply_close_at.value == datetime(2027, 1, 4, 15)
