@@ -293,7 +293,7 @@ function cal() {
   const rows = s.entries.filter((e) => (ui.day ? e.day === ui.day : e.day.startsWith(ui.month)));
   const entry = (e) => { const d = day(e.day), drop = e.number !== null ? `data-number="${e.number}"` : e.weekly !== null ? `data-weekly="${e.weekly}"` : ""; return `<li class="li"><span class="when"><b>${d.getDate()}</b><br><span class="m sm">${WEEK[d.getDay()]}</span></span><span class="stripe k-${e.kind}"></span><div class="grow"><p class="b">${esc(e.title)}</p><p class="m sm">${esc(e.clock) || (e.kind === "deadline" ? "시각은 공지에서 확인" : "")}</p></div>${drop ? `<button class="x" data-do="drop" ${drop} aria-label="${esc(e.title)} 지우기">${icon("x", 18)}</button>` : link(e.source_url, "공지 열기", "btn s t", false)}</li>`; };
   return `<div class="page"><header class="row sp" style="margin-bottom:16px"><div class="row" style="gap:6px"><h1>${y}년 ${m}월</h1><button class="x" data-do="month" data-value="-1" aria-label="지난달">${icon("left", 20)}</button><button class="x" data-do="month" data-value="1" aria-label="다음 달">${icon("right", 20)}</button></div><button class="btn s t" data-do="adding">${ui.adding ? "닫기" : "내 일정 넣기"}</button></header>
-    ${ui.adding ? `<form class="card" data-do="event" style="margin-bottom:14px"><h2>내 일정 넣기</h2><p class="m sm">이 시간과 겹치는 날짜는 권하지 않아요. 대화에서 "1월 8일 9시~12시 아르바이트"라고 하셔도 돼요.</p><div class="form"><label class="f">이름<input name="label" maxlength="20" placeholder="아르바이트"></label><label class="f">날짜<input name="day" type="date" required value="${ui.day || iso(now)}"></label><label class="f">시작<input name="from" type="time" required value="13:00"></label><label class="f">끝<input name="to" type="time" required value="17:00"></label><button class="btn">넣기</button></div></form>` : ""}
+    ${ui.adding ? `<form class="card" data-do="event" novalidate style="margin-bottom:14px"><h2>내 일정 넣기</h2><p class="m sm">이 시간과 겹치는 날짜는 권하지 않아요. 대화에서 "1월 8일 9시~12시 아르바이트"라고 하셔도 돼요.</p><div class="form"><label class="f">이름<input name="label" maxlength="20" placeholder="아르바이트"></label><label class="f">날짜<input name="day" type="date" required value="${ui.day || iso(now)}"></label><label class="f">시작<input name="from" type="time" required value="13:00"></label><label class="f">끝<input name="to" type="time" required value="17:00"></label><button class="btn">넣기</button></div></form>` : ""}
     <div class="cal"><section class="card"><div class="month">${[...WEEK].map((d) => `<span>${d}</span>`).join("")}${"<i></i>".repeat(blank)}${cells.join("")}</div><div class="key" style="justify-content:center;margin-top:12px"><span><i class="dot k-deadline"></i>신청 마감</span><span><i class="dot k-belt"></i>벨트 활동</span><span><i class="dot k-mine"></i>내 일정</span></div></section>
     <section class="card"><h2>${ui.day ? short(ui.day) : `${m}월 일정`}</h2>${rows.length ? `<ul>${rows.map(entry).join("")}</ul>` : `<p class="empty">일정이 없어요.</p>`}</section></div></div>`;
 }
@@ -317,11 +317,11 @@ function openMe(fresh = false) {
     <p class="m sm">답은 이 컴퓨터에만 저장하고 AI 모델에는 보내지 않아요.${st.mine || fresh ? "" : " 지금은 가상 학생이라 고친 것을 저장하지 않아요."}</p>
     ${fresh ? "" : `<section><h3>누구의 화면인가요</h3><div class="chips" style="margin:8px 0 0">${st.people.map((p) => `<button class="chip" aria-pressed="${p.key === st.who}" data-do="who" data-value="${p.key}">${esc(p.label.split(" · ")[0].replace(/^가상 /, ""))}</button>`).join("")}${own ? "" : `<button class="chip" data-do="fresh">내 정보로 시작하기</button>`}</div></section>`}
     ${st.mine && !fresh ? `<section><h3>JUMP 엑셀</h3><p class="m sm">벨트 이수현황과 포인트 승인내역을 넣어 주세요. 하나씩 올려도 먼저 올린 것은 그대로 남아요. 학기에 한두 번이면 충분해요.</p><label class="btn t s" style="margin-top:9px;cursor:pointer">엑셀 고르기<input type="file" accept=".xlsx" multiple hidden data-do="excel"></label></section>` : ""}
-    <form data-do="${fresh ? "start" : "save"}"><section class="form">${st.questions.map(field).join("")}</section>
+    <form data-do="${fresh ? "start" : "save"}" novalidate><section class="form">${st.questions.map(field).join("")}</section>
       ${fresh ? "" : `<section><h3>취향</h3><p class="m sm">날짜가 여럿일 때 고르는 데만 써요.</p><p class="sm" style="margin-top:10px">피하고 싶은 요일</p><div class="chips" style="margin-top:6px">${DAYS.map(([k, v]) => `<button type="button" class="chip" name="avoid" value="${k}" aria-pressed="${who.preference.avoid_days.includes(k)}" data-do="toggle">${v}</button>`).join("")}</div>
       <label class="f" style="max-width:240px">좋아하는 시간<select name="like_time">${[["", "상관없어요"], ["morning", "오전"], ["afternoon", "오후"], ["evening", "저녁"]].map(([k, v]) => `<option value="${k}" ${(who.preference.like_time || "") === k ? "selected" : ""}>${v}</option>`).join("")}</select></label></section>`}
       <button class="btn" style="width:100%;margin-top:22px">${fresh ? "시작하기" : "저장하기"}</button></form>
-    ${fresh ? "" : `<section><h3>시연용 날짜</h3><p class="m sm">공지는 예시예요. 날짜를 옮기면 다녀온 뒤의 화면을 볼 수 있어요.</p><form data-do="now" class="row gap" style="margin-top:8px"><label class="f"><input type="date" name="now" required aria-label="시연용 날짜" value="${s.now.slice(0, 10)}" style="margin:0"></label><button class="btn q">옮기기</button></form></section>`}`;
+    ${fresh ? "" : `<section><h3>시연용 날짜</h3><p class="m sm">공지는 예시예요. 날짜를 옮기면 다녀온 뒤의 화면을 볼 수 있어요.</p><form data-do="now" novalidate class="row gap" style="margin-top:8px"><label class="f"><input type="date" name="now" required aria-label="시연용 날짜" value="${s.now.slice(0, 10)}" style="margin:0"></label><button class="btn q">옮기기</button></form></section>`}`;
   if (!$("me").open) $("me").showModal();
 }
 
@@ -386,10 +386,33 @@ const SUBMIT = {
   now: async (form) => { const state = await send("/api/now", { now: `${form.elements.now.value}T18:00` }); Object.assign(ui, { picks: {}, month: null, day: null }); closeAll(); take(state); },
 };
 
+// 브라우저의 말풍선 대신 칸 이름 옆에 무엇이 빠졌는지 적는다.
+function mark(el) {
+  const label = el.closest("label.f"), v = el.validity;
+  label?.querySelector(".err")?.remove();
+  el.toggleAttribute("aria-invalid", !v.valid);
+  if (v.valid || !label) return v.valid;
+  el.setAttribute("aria-invalid", "true");
+  const said = v.badInput ? (el.type === "number" ? "숫자로 적어 주세요" : "다시 확인해 주세요") : v.rangeUnderflow || v.rangeOverflow ? `${el.min}~${el.max} 사이로 적어 주세요` : v.stepMismatch ? "소수점 없이 적어 주세요" : el.tagName === "SELECT" || el.type === "date" ? "골라 주세요" : "적어 주세요";
+  const err = Object.assign(document.createElement("span"), { className: "err", textContent: said });
+  label.insertBefore(err, label.querySelector("small, input, select"));
+  return false;
+}
+
+function complete(form) {
+  const wrong = [...form.elements].filter((el) => el.willValidate && !mark(el));
+  wrong[0]?.focus({ preventScroll: true });
+  wrong[0]?.closest("label.f")?.scrollIntoView({ block: "center", behavior: "smooth" });
+  return !wrong.length;
+}
+
+for (const kind of ["input", "change"]) document.addEventListener(kind, (event) => { if (event.target.hasAttribute?.("aria-invalid")) mark(event.target); });
+
 document.addEventListener("submit", (event) => {
   const work = SUBMIT[event.target.dataset.do];
   if (!work) return;
   event.preventDefault();
+  if (!complete(event.target)) return;
   run(() => work(event.target));
 });
 
