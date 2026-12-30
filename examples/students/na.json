@@ -1,0 +1,161 @@
+{
+ "label": "학생 나 · 3학년 6학기 · 목표 BLUE · 선택 점수만 부족 (가상)",
+ "student": {
+  "student_id": "na",
+  "grade": 3,
+  "registered_semesters": 6,
+  "enrollment": "enrolled",
+  "current_belt": "YELLOW",
+  "target_belt": "BLUE",
+  "timetable": [],
+  "events": []
+ },
+ "snapshot": {
+  "synced_at": "2026-12-30T15:00:00",
+  "origin": "sample",
+  "current_belt": "YELLOW",
+  "total_is_estimate": false,
+  "book_count": 9,
+  "points": [],
+  "belt_items": [
+   {
+    "belt": "BLUE",
+    "section": "required",
+    "name": "경력계획서",
+    "reflected": true,
+    "details": [
+     {
+      "name": "3학년 경력계획서",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "BLUE",
+    "section": "required",
+    "name": "취업진로지원과 상담 1회",
+    "reflected": true,
+    "details": [
+     {
+      "name": "취업진로지원과 상담 1회",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "BLUE",
+    "section": "required",
+    "name": "독서감상문 3권(JBNU 권장도서 중)",
+    "reflected": true,
+    "details": [
+     {
+      "name": "독서감상문 3권",
+      "met": true,
+      "required": "9건"
+     }
+    ]
+   },
+   {
+    "belt": "BLUE",
+    "section": "required",
+    "name": "외국어수준 4등급 이상",
+    "reflected": true,
+    "details": [
+     {
+      "name": "TOEIC 4등급 (700 이상)",
+      "met": false,
+      "required": "1건",
+      "short": "1건"
+     },
+     {
+      "name": "OPIc 4등급 (IM 2)",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "BLUE",
+    "section": "required",
+    "name": "입사지원서 작성법 집중 교육 1회",
+    "reflected": true,
+    "details": [
+     {
+      "name": "입사지원서 작성법 집중 교육",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "BLUE",
+    "section": "required",
+    "name": "NCS/기업직무적성검사 1회(정답률 40% 이상)",
+    "reflected": true,
+    "details": [
+     {
+      "name": "NCS/기업직무적성검사",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "BLUE",
+    "section": "required",
+    "name": "AI 면접/면접기초교육 中 1회",
+    "reflected": true,
+    "details": [
+     {
+      "name": "면접 기초교육(8시간 이상)",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "BLUE",
+    "section": "required",
+    "name": "기업탐방/인턴십/현장실습 중 1회",
+    "reflected": true,
+    "details": [
+     {
+      "name": "기업탐방/인턴십/현장실습 중 1회",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "BLUE",
+    "section": "elective",
+    "name": "선택 항목 중 300점 취득",
+    "reflected": false,
+    "required": "300점",
+    "short": "180점",
+    "details": [
+     {
+      "name": "직무역량 심화교육",
+      "met": true,
+      "earned": 120.0
+     },
+     {
+      "name": "취업교과목",
+      "met": false,
+      "earned": 0.0
+     }
+    ]
+   },
+   {
+    "belt": "BLUE",
+    "section": "total",
+    "name": "필수항목 포함 1100점 이상 취득",
+    "reflected": true,
+    "required": "1100점",
+    "details": []
+   }
+  ]
+ }
+}
