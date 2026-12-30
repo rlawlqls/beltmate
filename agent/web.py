@@ -21,7 +21,7 @@ from .profile import QUESTIONS
 from .session import Reply, Session, check_profile
 
 FRONT = Path(__file__).parent.parent / "frontend"
-AVATAR = Path(__file__).parent.parent / "local" / "avatar.png"  # 사용 허가를 확인하기 전까지 저장소에 올리지 않는다.
+AVATAR = FRONT / "public" / "bello.png"  # 비서 벨로의 그림
 _FILES = {
     "/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css"),
 }

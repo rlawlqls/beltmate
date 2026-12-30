@@ -28,7 +28,7 @@ async function send(path, body) {
   try {
     response = await fetch(path, options);
   } catch {
-    throw new Error("비서와 연결이 끊겼어요. 서버가 켜져 있는지 확인해 주세요.");
+    throw new Error("벨로와 연결이 끊겼어요. 서버가 켜져 있는지 확인해 주세요.");
   }
   const value = await response.json();
   if (!response.ok) throw new Error(value.error || "처리하지 못했어요.");
@@ -203,7 +203,7 @@ function composer(at) {
 }
 
 function chat() {
-  return `<div class="chat"><header class="top">${avatar()}<div><h1 style="font-size:20px">벨트 비서</h1><p class="m sm">내 벨트, 공지, 일정에 대해 답해요</p></div></header>
+  return `<div class="chat"><header class="top">${avatar()}<div><h1 style="font-size:20px">벨로</h1><p class="m sm">내 벨트, 공지, 일정에 대해 답해요</p></div></header>
     <div class="talk" aria-live="polite">${ui.chat.length ? talk(ui.chat) : `<div class="say">${avatar()}<div class="body"><p>${esc(st.screen.headline)}.</p><p>${esc(st.screen.belt_headline)}.</p></div></div>`}</div>${composer("chat")}</div>`;
 }
 
