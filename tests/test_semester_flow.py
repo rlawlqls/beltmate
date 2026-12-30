@@ -290,7 +290,7 @@ def test_first_come_opening_is_told_once():
     (note,) = chosen.check(D(2026, 10, 9), until)
     assert note.level == "now" and note.title == "신청 시작: 선착순 면접교육 신청" and "10월 12일(월) 10:00부터" in note.body
     (note,) = other.check(D(2026, 10, 9), until)
-    assert note.level == "now" and note.title.startswith("추천 활동") and "신청 시작: 10월 12일(월) 10:00" in note.body
+    assert note.level == "now" and note.title.startswith("추천 활동") and "신청은 10월 12일(월) 10:00부터" in note.body
     # 알림을 보고 고른 학생에게 같은 시작 시각을 또 알리지 않는다.
     other.pick(offering, D(2026, 10, 12, 8), applied=False)
     assert not other.check(D(2026, 10, 12, 8), until)
