@@ -19,11 +19,27 @@ from .rules import _load, activities, activity_points
 from .sources import Bundle, Loader, Source, collect
 
 
+_SUBJECT = r"(?:개최|운영|모집|행사|프로그램|특강|강좌|강의|과정|교육|캠프|교과목|과목|워크숍|상담|대회|공모전|설명회|탐방)"
+# '수강 취소 불가', '합격이 취소될 수 있음', '취소 시'처럼 활동 자체의 취소가 아닌 말이 훨씬 많다.
+_NOT_CANCEL = re.compile(r"(?:수강|신청|등록|합격|선발|예약|지원)\s*(?:을|를|이|가)?\s*취소|경우|취소\s*(?:시|기간|불가|될\s*수)|폐강\s*(?:시|기준|될\s*수)")
+_TITLE_CANCEL = re.compile(r"(?:취소|폐강)\s*(?:안내|공지|알림|됨|[\])】]|$)")
+_BODY_CANCEL = re.compile(_SUBJECT + r"[^.\n]{0,30}?(?:취소|폐강)\s*(?:되었|됐|됨|하게\s*되|합니다|하였|했)")
+_POSTPONED = re.compile(_SUBJECT + r"[^.\n]{0,30}?연기\s*(?:되었|됐|됨|하게\s*되|합니다|하였|했)")
+
+
+def cancellation(title: str, text: str) -> str:
+    """활동 자체를 취소한다는 문장. 없으면 빈 문자열."""
+    if _TITLE_CANCEL.search(title) and not _NOT_CANCEL.search(title):
+        return title
+    return next((line for line in text.splitlines() if _BODY_CANCEL.search(line) and not _NOT_CANCEL.search(line)), "")
+
+
 class Extraction(Model):
     notice_id: str
     kind: OfferingKind
     offerings: list[Offering] = []
     problems: list[str] = []
+    cancelled: str = ""  # 활동을 취소한다는 문장
 
 
 def extract(
@@ -48,6 +64,8 @@ def extract(
             ]
     if kind in ("info", "result"):
         offerings = []
+    cancelled = cancellation(notice.title, "\n".join(s.text for s in bundle.sources if s.kind != "title"))
+    _mark_cancelled(offerings, cancelled, whole=cancelled == notice.title)
     # 과목이 하나면 이름을 쓰지 않는다. AI 모델이 이름을 조금 다르게 붙여도 재공지와 묶인다.
     parts = [re.sub(r"[(（][^)）]*[)）]", "", o.name) if len(offerings) > 1 else "" for o in offerings]
     if len(set(parts)) != len(parts):
@@ -60,7 +78,20 @@ def extract(
         if problems:
             more = f" 외 {len(problems) - 1}건" if len(problems) > 1 else ""
             offering.to_confirm.append(f"읽지 못한 자료가 있습니다: {problems[0]}{more}")
-    return Extraction(notice_id=notice.notice_id, kind=kind, offerings=offerings, problems=problems)
+    return Extraction(notice_id=notice.notice_id, kind=kind, offerings=offerings, problems=problems, cancelled=cancelled)
+
+
+def _mark_cancelled(offerings: list[Offering], quote: str, whole: bool) -> None:
+    if not quote:
+        return
+    core = lambda o: squash(re.sub(r"[(（][^)）]*[)）]", "", o.name))
+    named = [o for o in offerings if core(o) and core(o) in squash(quote)]
+    if len(offerings) > 1 and not named and not whole:
+        for offering in offerings:
+            offering.to_confirm.append(f"취소 안내가 있습니다. 어느 활동인지 확인해 주세요: {quote[:60]}")
+        return
+    for offering in named or offerings:
+        offering.cancelled = True
 
 
 # --- 공통 -----------------------------------------------------------------
@@ -356,12 +387,22 @@ def _set_sessions(offering: Offering, quote: str, lines: list[str], posted: date
     offering.activity_end = last
 
 
+def _colon_clock(line: str) -> str:
+    """'14시~16시 30분'을 '14:00~16:30'으로 바꾼다. 오전·오후가 있으면 그대로 둔다."""
+    if re.search(r"오전|오후|낮|밤|저녁|새벽", line):
+        return line
+    hour = r"(\d{1,2})\s*시(?!간)(?:\s*(\d{1,2})\s*분)?"
+    say = lambda h, m: f"{h}:{int(m or 0):02d}"
+    return re.sub(hour + r"\s*[~∼～\-–]\s*" + hour, lambda m: f"{say(m[1], m[2])}~{say(m[3], m[4])}", line)
+
+
 def parse_sessions(lines: list[str], posted: date) -> tuple[list[Session], str, date | None]:
     """활동 날짜 목록과 확실한 정도, 마지막 날을 돌려준다."""
     sessions: list[Session] = []
     last: date | None = None
     state = "stated"
     for line in lines:
+        line = _colon_clock(line)
         moments = kdate.find_moments(line, posted)
         if not moments:
             continue
@@ -369,7 +410,8 @@ def parse_sessions(lines: list[str], posted: date) -> tuple[list[Session], str, 
         if not all(m.weekday_ok for m in moments):
             state = "check"
         clock = kdate.find_clock_range(line)
-        window = kdate.find_window(line, posted)
+        # '1. 12.(화) 14:00~16:00'의 물결표는 기간이 아니라 시간이다.
+        window = kdate.find_window(without_clock, posted)
         if window and window.opens and window.closes:
             first, end = window.opens.day, window.closes.day
             if first == end and window.opens.clock and window.closes.clock:
@@ -409,7 +451,7 @@ def parse_sessions(lines: list[str], posted: date) -> tuple[list[Session], str, 
 # --- AI 모델이 읽은 결과 검증 ----------------------------------------------
 
 
-def _squash(text: str) -> str:
+def squash(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
@@ -419,10 +461,10 @@ def _from_draft(draft: DraftOffering, notice: Notice, bundle: Bundle, rules: Off
         first_come=draft.first_come, capacity=draft.capacity, attendance_rule=draft.attendance_rule,
         apply_method=draft.apply_method[:200], extracted_by="llm",
     )
-    whole = _squash(bundle.text)
+    whole = squash(bundle.text)
 
     def source_of(quote: str) -> str:
-        return next((s.name for s in bundle.sources if quote and _squash(quote) in _squash(s.text)), "")
+        return next((s.name for s in bundle.sources if quote and squash(quote) in squash(s.text)), "")
 
     for name, end in (("apply_open_at", False), ("apply_close_at", True)):
         value = _checked_date(getattr(draft, name), source_of, notice.posted_at, end)
@@ -447,14 +489,14 @@ def _from_draft(draft: DraftOffering, notice: Notice, bundle: Bundle, rules: Off
             state="stated" if ok else "check", note="" if ok else "점수의 근거를 원문에서 확인하지 못했습니다.",
         )
 
-    if draft.eligibility_quote and _squash(draft.eligibility_quote) in whole:
+    if draft.eligibility_quote and squash(draft.eligibility_quote) in whole:
         ours = parse_eligibility(draft.eligibility_quote)
         same = (ours.grades, ours.min_registered_semesters) == (sorted(draft.grades), draft.min_registered_semesters)
         offering.eligibility = ours.model_copy(update={"other": list(dict.fromkeys(draft.other_conditions))})
         if not same:
             offering.eligibility.other.append(draft.eligibility_quote[:120])
 
-    if draft.sessions_quote and _squash(draft.sessions_quote) in whole:
+    if draft.sessions_quote and squash(draft.sessions_quote) in whole:
         ours, state, last = parse_sessions([" ".join(draft.sessions_quote.splitlines())], notice.posted_at)
         theirs = [s for s in map(_draft_session, draft.sessions) if s]
         days = {s.date for s in theirs}
@@ -468,7 +510,7 @@ def _from_draft(draft: DraftOffering, notice: Notice, bundle: Bundle, rules: Off
     if draft.apply_url and draft.apply_url in bundle.text:
         offering.apply_url = draft.apply_url
     offering.documents = [
-        RequiredDocument(name=d.name, phase=d.phase) for d in draft.documents if _squash(d.name) in whole
+        RequiredDocument(name=d.name, phase=d.phase) for d in draft.documents if squash(d.name) in whole
     ]
     return offering
 
@@ -537,6 +579,9 @@ def _finish(offering: Offering, notice: Notice, bundle: Bundle, kind: OfferingKi
     if offering.attendance_rule == "unknown":
         offering.attendance_rule = _attendance(offering, bundle)
     offering.point_entry, offering.point_timing = _point_entry(offering, bundle)
+    postponed = _POSTPONED.search(bundle.text)
+    if postponed and offering.sessions:
+        offering.sessions_state = "check"
     offering.warnings = _warnings(offering, bundle)
     offering.to_confirm = _to_confirm(offering, bundle)
     return offering
@@ -574,13 +619,13 @@ def _documents(notice: Notice, bundle: Bundle) -> list[RequiredDocument]:
                 if re.search(r"강의|수업|운영", name) or len(name) < 3:
                     continue
                 after = re.search(r"종료|수료|이수\s*후|참여\s*후|시상|선정(?:된|자)|결과", line)
-                found.setdefault(_squash(name), RequiredDocument(name=name, phase="after_apply" if after else "at_apply"))
+                found.setdefault(squash(name), RequiredDocument(name=name, phase="after_apply" if after else "at_apply"))
     for attachment in notice.attachments:
         stem = re.sub(r"\.[A-Za-z]+$", "", attachment.name)
         if re.search(r"신청서|동의서|서약서|지원서|양식|서식", stem) and not re.search(r"작성\s*예시|강의", stem):
             name = re.sub(r"^(?:붙임|첨부|서식)?\s*\d{0,2}[.)\]\s-]+(?=\D|20)|_", " ", stem).strip()
-            if not any(_squash(d.name) in _squash(name) for d in found.values()):
-                found.setdefault(_squash(name), RequiredDocument(name=name))
+            if not any(squash(d.name) in squash(name) for d in found.values()):
+                found.setdefault(squash(name), RequiredDocument(name=name))
     names = list(found)
     return [doc for key, doc in found.items() if not any(key != n and key in n for n in names)][:8]
 
@@ -662,7 +707,7 @@ def clean_title(title: str) -> str:
 def program_key(notice: Notice, part: str) -> str:
     """재공지에서도 같은 값이 나오도록 '재안내', '추가모집' 같은 말을 뺀다."""
     stem = clean_title(notice.title)
-    stem = re.sub(r"재\s*안내|재\s*공지|추가\s*(?:모집|신청|접수)|안내|모집|신청|참여자?|수강생|선발|연장|공고|알림|요청", "", stem)
+    stem = re.sub(r"재\s*안내|재\s*공지|추가\s*(?:모집|신청|접수)|취소|폐강|연기|변경|정정|안내|모집|신청|참여자?|수강생|선발|연장|공고|알림|요청", "", stem)
     stem = re.sub(r"[^0-9A-Za-z가-힣]", "", stem)
     part = re.sub(r"[^0-9A-Za-z가-힣]", "", part)
     office = re.sub(r"\s", "", notice.department)

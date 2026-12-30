@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.contracts import Attachment, Notice, NoticeImage
-from agent.extract import extract, parse_eligibility
+from agent.extract import extract, parse_eligibility, parse_sessions
 from agent.llm import ClaudeModel, DraftNotice, DraftOffering, DraftValue, ModelError
 
 from .helpers import notices
@@ -129,6 +129,14 @@ def test_blank_form_is_not_read_as_conditions():
 def test_target_of_the_contest_is_not_the_applicant():
     offering = extract(make("공모 대상: 2026학년도 교육혁신본부 주관 학습지원 프로그램\n참여시 큰사람포인트 10점")).offerings[0]
     assert not offering.eligibility.found
+
+
+@pytest.mark.parametrize("line", [
+    "2027. 1. 12.(화) 14:00~16:00", "1. 12.(화) 14:00 ~ 16:00", "2027년 1월 12일(화) 14시~16시", "2027. 1. 12.(화), 14:00-16:00",
+])
+def test_one_day_with_a_time_range(line):
+    sessions, state, _ = parse_sessions([line], date(2026, 12, 20))
+    assert [(s.date, s.start, s.end) for s in sessions] == [(date(2027, 1, 12), time(14), time(16))] and state == "stated"
 
 
 def test_unread_poster_is_reported():

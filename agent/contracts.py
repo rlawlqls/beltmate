@@ -256,6 +256,7 @@ class Offering(Model):
     apply_open_at: Extracted[KstDatetime] = Extracted[KstDatetime]()
     apply_close_at: Extracted[KstDatetime] = Extracted[KstDatetime]()
     closed: bool = False
+    cancelled: bool = False
     first_come: bool = False
     capacity: int | None = None
     sessions: list[Session] = []
@@ -364,6 +365,30 @@ class Notification(Model):
     url: str = ""
 
 
+# --- 공지 변경 (A → B) ----------------------------------------------------
+
+ChangeKind = Literal[
+    "cancelled", "closed",
+    "deadline_earlier", "deadline_later", "deadline_set", "deadline_unsure", "opens",
+    "sessions", "sessions_set", "sessions_unsure",
+    "documents_added", "eligibility", "points",
+]
+
+
+class FieldChange(Model):
+    kind: ChangeKind
+    before: str = ""
+    after: str = ""
+    text: str  # 학생에게 보여줄 문장
+
+
+class OfferingChange(Model):
+    program_key: str
+    offering_id: str
+    name: str
+    fields: list[FieldChange]
+
+
 # --- 에이전트 실행 기록 (A → B) -------------------------------------------
 
 
@@ -382,13 +407,14 @@ class AgentStep(Model):
 
 class AgentRun(Model):
     run_id: str
-    event: Literal["notice.created", "task.selected"]
+    event: Literal["notice.created", "notice.changed", "task.selected", "jump.synced", "time.checked"]
     subject: str
     started_at: KstDatetime
-    outcome: Literal["ready", "check_needed", "not_activity", "closed"] = "check_needed"
+    outcome: Literal["ready", "check_needed", "not_activity", "closed", "no_change"] = "check_needed"
     summary: str = ""
     steps: list[AgentStep] = []
     offerings: list[Offering] = []
+    changes: list[OfferingChange] = []
     problems: list[str] = []  # 읽지 못한 자료
     notified: list[str] = []
     task_keys: list[str] = []
