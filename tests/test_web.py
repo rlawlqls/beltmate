@@ -43,8 +43,10 @@ def test_server_gives_the_page_and_state(web):
     for path, word in [("/", b"BELT Mate"), ("/app.js", b"use strict"), ("/style.css", b"--b")]:
         code, data = web(path)
         assert code == 200 and word in data
+    code, data = web("/avatar.png")
+    assert code == 200 and data.startswith(b"\x89PNG")
     state = json.loads(web("/api/state")[1])
-    assert state["who"] == "na" and state["screen"]["cards"][0]["name"] == "데이터 교육" and state["mine"] is False
+    assert state["avatar"] is True and state["who"] == "na" and state["screen"]["cards"][0]["name"] == "데이터 교육" and state["mine"] is False
 
 
 def test_server_handles_buttons_and_first_start(web):
