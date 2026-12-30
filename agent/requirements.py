@@ -15,6 +15,8 @@ from .contracts import (
     ElectiveStatus,
     Fill,
     JumpSnapshot,
+    Pending,
+    PendingActivity,
     PointRecord,
     Progress,
     RequirementStatus,
@@ -47,6 +49,7 @@ def requirement_status(
         status = _from_jump(student, snapshot, belt, items, calculated)
     else:
         status = calculated.status(student)
+    _add_pending(status, snapshot, calculated)
     status.blocked_by = [b for b in before if b != belt]
     minimum = belt_rule(belt).get("min_grade")
     if minimum and (student.grade is None or student.grade < minimum):
@@ -229,6 +232,67 @@ def _assemble(student, snapshot, belt, required, elective, total, origin, confir
     )
 
 
+# --- 아직 확인되지 않은 점수 ------------------------------------------------
+
+
+def _add_pending(status: RequirementStatus, snapshot: JumpSnapshot, calculated: _Calculated) -> None:
+    """승인을 기다리는 포인트와 학생이 버튼으로 표시한 활동. 확인된 점수와 complete는 바꾸지 않는다."""
+    rule, linked = calculated.rule, {m.point_id for m in snapshot.marks}
+    status.to_confirm += snapshot.marks_to_confirm
+    rows = [
+        (m.activity_code if m.sure else "UNKNOWN", PendingActivity(
+            name=m.name, stage=m.stage, points=m.points, counted=m.counted, program_key=m.program_key, offering_id=m.offering_id))
+        for m in snapshot.marks if not (calculated.since and m.day and m.day < calculated.since)
+    ]
+    rows += [
+        (code_of(r), PendingActivity(name=r.program_name or r.subcategory or r.category, stage="claimed", points=r.points, counted=True))
+        for r in calculated.points if r.status == "submitted" and r.point_id not in linked
+    ]
+    if not rows:
+        return
+    pending = Pending(activities=[row for _, row in rows])
+    marked: dict[str, list[PendingActivity]] = {}
+    for code, row in rows:
+        elective = code in rule["elective"]
+        spec = next((s for s in rule["required"] if code in s["codes"]), None)
+        item = next((i for i in status.items if spec and i.item_id == spec["id"] and i.status != "done"), None)
+        row.kind, row.item_id = ("required", item.item_id) if item else ("elective" if elective else "total", None)
+        if item and row.program_key:
+            marked.setdefault(item.item_id, []).append(row)
+        if not row.counted:
+            continue
+        if row.points is None:
+            status.to_confirm.append(f"{row.name}: 몇 점인지 몰라 승인 대기 점수에 넣지 않았습니다.")
+        elif row.stage == "approved":
+            pending.approved_total += row.points
+            pending.approved_elective += row.points if elective else 0
+        else:
+            pending.waiting_total += row.points
+            pending.waiting_elective += row.points if elective else 0
+    # 어학 등급과 독서는 활동 수로 셀 수 없어 표시만으로 채워졌다고 하지 않는다.
+    countable = {s["id"] for s in rule["required"] if "level" not in s and s["codes"] != ["BOOK"]}
+    for item in status.items:
+        mine = marked.get(item.item_id, []) if item.status in ("missing", "unknown") and item.item_id in countable else []
+        if counted := [a for a in mine if a.counted]:
+            have, names = item.progress.have + len(counted), ", ".join(a.name for a in counted)
+            if have >= item.progress.need:
+                sure = all(a.stage == "approved" for a in counted)
+                item.status = "waiting"
+                item.note = f"{names}: {'포인트가 들어왔다고 표시했습니다. 벨트를 신청하기 전에 JUMP 엑셀로 확인해 주세요.' if sure else '포인트 승인을 기다리고 있습니다.'}"
+            else:
+                item.note = f"{names}까지 승인되면 {have:g}/{item.progress.need:g}{item.progress.unit}입니다."
+        elif mine:
+            item.note = f"{', '.join(a.name for a in mine)}: 이 항목으로 신청해 두었습니다."
+    pending.elective_left = max(status.elective.need - pending.waiting_elective - pending.approved_elective, 0)
+    if status.total.need is not None:
+        pending.total_left = max(status.total.need - pending.waiting_total - pending.approved_total, 0)
+    pending.ready = (
+        not status.complete and any(a.counted for a in pending.activities) and pending.elective_left == 0 and pending.total_left == 0
+        and all(i.status in ("done", "waiting") for i in status.items)
+    )
+    status.pending = pending
+
+
 # --- 활동 하나가 무엇을 채우는지 -------------------------------------------
 
 
@@ -242,8 +306,8 @@ def fills_of(status: RequirementStatus, code: str, points: float) -> list[Fill]:
         item = next(i for i in status.items if i.item_id == spec["id"])
         if item.status in ("missing", "unknown"):
             fills.append(Fill(belt=status.belt, kind="required", points=points, item_id=spec["id"], label=spec["name"]))
-    if code in rule["elective"] and status.elective.need > 0:
+    if code in rule["elective"] and status.elective_open > 0:
         fills.append(Fill(belt=status.belt, kind="elective", points=points, label=activity_name(code)))
-    if points > 0 and status.total.need is not None and status.total.need > 0:
+    if points > 0 and status.total_open:
         fills.append(Fill(belt=status.belt, kind="total", points=points, label=activity_name(code)))
     return fills

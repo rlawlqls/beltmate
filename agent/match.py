@@ -15,6 +15,7 @@ from .contracts import (
     Check,
     Fill,
     JumpSnapshot,
+    Mark,
     MatchChecks,
     MatchResult,
     Offering,
@@ -97,7 +98,7 @@ def _order(result: MatchResult) -> tuple:
 def _requirement(student, snapshot, status, offering, reasons, confirm, before, counted) -> tuple[Fill | None, Check]:
     belt, code = status.belt, offering.activity_code
     points = offering.claimed_points.value
-    total_short = status.total.need is None or status.total.need > 0
+    total_short = status.total_open is None or status.total_open > 0
     if offering.kind == "survey" and points is None:
         if not total_short:
             reasons.append(f"{belt} 총점을 이미 채워 이 조사로 채워지는 요건이 없습니다.")
@@ -137,9 +138,9 @@ def _requirement(student, snapshot, status, offering, reasons, confirm, before, 
             item = next(i for i in status.items if i.item_id == fill.item_id)
             reasons.append(f"{belt} 필수 '{item.name}'에 해당합니다(현재 {item.progress.have:g}/{item.progress.need:g}{item.progress.unit}).")
         elif fill.kind == "elective":
-            reasons.append(f"{belt} 선택 점수가 {status.elective.need:g}점 부족하고, 이 활동은 {_worth(points)}입니다.")
-        elif status.total.need:
-            reasons.append(f"{belt} 총점이 {status.total.need:g}점 부족하고, 이 활동은 {_worth(points)}입니다.")
+            reasons.append(f"{belt} 선택 점수가 {status.elective_open:g}점 부족하고, 이 활동은 {_worth(points)}입니다.")
+        elif status.total_open:
+            reasons.append(f"{belt} 총점이 {status.total_open:g}점 부족하고, 이 활동은 {_worth(points)}입니다.")
 
     check: Check = "pass"
     if offering.code_basis in ("guess", "none") and best.kind != "total":
@@ -183,7 +184,9 @@ def taken(snapshot: JumpSnapshot, offering: Offering) -> tuple[list[PointRecord]
     """(전에 들은 같은 활동의 기록, 바로 이 활동의 포인트를 이미 신청했거나 받았는지). 최근 기록부터."""
     before, counted = [], False
     names = {core(n) for n in (offering.name, *offering.old_names)}
-    for record in snapshot.points:
+    if any(m.counted and m.program_key == offering.program_key for m in snapshot.marks):
+        counted = True
+    for record in [*snapshot.points, *(_as_record(m) for m in snapshot.marks if m.counted and m.point_id is None)]:
         if record.status not in ("submitted", "approved"):
             continue
         if record.offering_id == offering.offering_id:
@@ -202,6 +205,14 @@ def taken(snapshot: JumpSnapshot, offering: Offering) -> tuple[list[PointRecord]
         else:
             before.append(record)
     return sorted(before, key=lambda r: r.submitted_at or date.min, reverse=True), counted
+
+
+def _as_record(mark: Mark) -> PointRecord:
+    """버튼으로 표시한 활동도 전에 들은 활동으로 본다. 점수 계산에는 쓰지 않는다."""
+    return PointRecord(
+        point_id=f"mark:{mark.program_key}", category="", program_name=mark.name, offering_id=mark.offering_id, points=mark.points or 0,
+        status="approved" if mark.stage == "approved" else "submitted", submitted_at=mark.day,
+    )
 
 
 _ONE_TERM = timedelta(days=180)
