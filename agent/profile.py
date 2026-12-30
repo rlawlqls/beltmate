@@ -27,7 +27,7 @@ _BELTS = {b: b for b in ("WHITE", "YELLOW", "BLUE", "RED", "ORANGE")}
 QUESTIONS = [
     Question(field="current_belt", text="지금 가지고 있는 벨트", why="다음에 채울 항목을 정해요.", kind="choice", choices={"NONE": "없음", **_BELTS}, required=True),
     Question(field="target_belt", text="목표 벨트", why="목표까지 남은 항목을 계산해요.", kind="choice", choices=_BELTS, required=True),
-    Question(field="grade", text="학년", why="학년이 정해진 활동을 가려내요.", kind="choice", choices={str(n): f"{n}학년" for n in range(1, 5)}, required=True),
+    Question(field="grade", text="학년", why="학년이 정해진 활동을 가려내요.", kind="choice", choices={str(n): f"{n}학년" for n in range(1, 7)}, required=True),
     Question(field="registered_semesters", text="지금까지 등록한 학기 수(이번 학기 포함)", why="'5학기 이상' 같은 조건을 확인해요.", kind="number"),
     Question(field="enrollment", text="학적", why="재학생만 신청할 수 있는 활동이 많아요.", kind="choice", choices={"enrolled": "재학", "leave": "휴학"}, required=True),
     Question(field="college", text="단과대학", why="단과대학이 정해진 활동을 가려내요.", kind="text"),

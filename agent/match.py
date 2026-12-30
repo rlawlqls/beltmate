@@ -307,6 +307,9 @@ def _eligibility(student: Student, offering: Offering, reasons: list[str], confi
             unknown(f"{target}학년 대상입니다. 내 학년을 입력해 주세요.")
         elif student.grade not in rule.grades and rule.if_short and student.grade in (_grades(rule.if_short) or [student.grade]):
             unknown(f"{target}학년이 먼저입니다. {student.grade}학년도 신청할 수 있는지 확인해 주세요: {rule.if_short}")
+        elif student.grade > 4 and 4 in rule.grades:  # 5년제나 6년제 학과. '3학년 이상'이면 되고, '3, 4학년'이면 공지에 따라 다르다.
+            if not re.search(r"학년\s*(?:이상|부터)|전\s*학년|모든\s*학년", rule.quote):
+                unknown(f"{target}학년 대상입니다. {student.grade}학년도 신청할 수 있는지 확인해 주세요.")
         elif student.grade not in rule.grades:
             reasons.append(f"{target}학년 대상이라 {student.grade}학년은 신청할 수 없습니다.")
             return "fail"

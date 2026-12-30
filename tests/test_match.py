@@ -144,6 +144,14 @@ def test_old_survey_without_deadline_is_closed():
     assert one(student_a(), snapshot_a(), survey, apply_close_at=unknown, posted_at=date(2026, 12, 7)).verdict == "CLOSED"
 
 
+@pytest.mark.parametrize(("quote", "check"), [("3학년 이상", "pass"), ("3, 4학년", "unknown")])
+def test_fifth_year_students_are_not_shut_out(quote, check):
+    """5년제 학과의 5학년. '3학년 이상'이면 되고, '3, 4학년'이면 공지에서 확인하게 한다."""
+    offering = next(o for o in TODAY if "취업실전3" in o.name)
+    rule = offering.eligibility.model_copy(update={"grades": [3, 4], "quote": quote, "min_registered_semesters": None, "if_short": ""})
+    assert one(student_a(grade=5), snapshot_a(), offering.model_copy(update={"eligibility": rule})).checks.eligibility == check
+
+
 def test_graduating_students_are_asked():
     rule = TODAY[2].eligibility.model_copy(update={"exclude_graduating": True})
     assert one(student_b(), snapshot_b(), TODAY[2], eligibility=rule).verdict == "RECOMMEND"
