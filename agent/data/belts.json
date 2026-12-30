@@ -1,0 +1,66 @@
+{
+  "source": "2026 큰사람프로젝트 매뉴얼 4~6쪽, JUMP 벨트이수현황 엑셀(2026-12-30)",
+  "order": ["WHITE", "YELLOW", "BLUE", "RED"],
+  "belts": {
+    "WHITE": {
+      "total_min": 200, "elective_min": 0, "elective": [],
+      "required": [
+        {"id": "WHITE.PLAN", "name": "대학생활계획서", "match": "대학생활계획서", "codes": ["PLAN_1"], "need": 1, "unit": "건", "self_service": true, "how": "JUMP에서 1학년 대학생활계획서를 작성하고 포인트를 신청"},
+        {"id": "WHITE.TEST", "name": "인성검사·적성검사 중 1", "match": "인성검사", "codes": ["TEST_PERSONALITY", "TEST_APTITUDE"], "need": 1, "unit": "건", "how": "행복드림센터 또는 취업진로지원과 검사 후 해석상담 참여"},
+        {"id": "WHITE.BOOK", "name": "독서감상문 3권", "match": "독서감상문", "codes": ["BOOK"], "need": 3, "unit": "건", "self_service": true, "how": "권장도서 감상문 작성 후 JUMP 독서인증 신청"},
+        {"id": "WHITE.LANG", "name": "외국어수준 2등급 이상", "match": "외국어수준", "codes": ["LANG"], "level": 2, "need": 1, "unit": "건", "self_service": true, "how": "인정 시험 성적표를 첨부해 JUMP에서 포인트 신청"}
+      ]
+    },
+    "YELLOW": {
+      "total_min": 550, "elective_min": 150,
+      "elective": ["LECT_TREND", "LECT_GUEST", "LECT_CAMPUS", "COMPANY_MASTER", "CAREER_CAMP", "CAREER_WORKSHOP"],
+      "required": [
+        {"id": "YELLOW.PLAN", "name": "진로계획서", "match": "진로계획서", "codes": ["PLAN_2"], "need": 1, "unit": "건", "self_service": true, "how": "JUMP에서 2학년 진로계획서를 작성하고 포인트를 신청"},
+        {"id": "YELLOW.TEST", "name": "직무검사 1회", "match": "직무검사", "codes": ["TEST_JOB"], "need": 1, "unit": "건", "how": "취업진로지원과 직무검사 후 해석상담 참여"},
+        {"id": "YELLOW.BOOK", "name": "독서감상문 3권(누적 6권)", "match": "독서감상문", "codes": ["BOOK"], "need": 6, "unit": "건", "self_service": true, "how": "권장도서 감상문 작성 후 JUMP 독서인증 신청"},
+        {"id": "YELLOW.LANG", "name": "외국어수준 3등급 이상", "match": "외국어수준", "codes": ["LANG"], "level": 3, "need": 1, "unit": "건", "self_service": true, "how": "인정 시험 성적표를 첨부해 JUMP에서 포인트 신청"},
+        {"id": "YELLOW.MENTOR", "name": "재학생-재학생 멘토링", "match": "재학생-재학생", "codes": ["MENTOR_PEER_REGULAR", "MENTOR_PEER_FAIR"], "need": 1, "unit": "건", "how": "취업진로지원과 재학생-재학생 멘토링에 참여"}
+      ]
+    },
+    "BLUE": {
+      "total_min": 1100, "elective_min": 300,
+      "elective": ["JOB_SKILL", "JOB_COURSE", "MENTOR_GRADUATE", "CERT_MAJOR", "PUBLIC_CREDIT", "CERT_COMPUTER_1", "CONTEST_NATIONAL", "HISTORY_1", "KOREAN_1", "HANJA_1", "CERT_OFFICE_AUTO", "NCS_EDU", "JOB_BRIEFING"],
+      "required": [
+        {"id": "BLUE.PLAN", "name": "경력계획서", "match": "경력", "codes": ["PLAN_3"], "need": 1, "unit": "건", "self_service": true, "how": "JUMP에서 3학년 경력계획서를 작성하고 포인트를 신청"},
+        {"id": "BLUE.COUNSEL", "name": "취업진로지원과 상담 1회", "match": "상담 1회", "codes": ["COUNSEL"], "need": 1, "unit": "건", "self_service": true, "how": "JUMP에서 진로취업상담 예약"},
+        {"id": "BLUE.BOOK", "name": "독서감상문 3권(누적 9권)", "match": "독서감상문", "codes": ["BOOK"], "need": 9, "unit": "건", "self_service": true, "how": "권장도서 감상문 작성 후 JUMP 독서인증 신청"},
+        {"id": "BLUE.LANG", "name": "외국어수준 4등급 이상", "match": "외국어수준", "codes": ["LANG"], "level": 4, "need": 1, "unit": "건", "self_service": true, "how": "인정 시험 성적표를 첨부해 JUMP에서 포인트 신청"},
+        {"id": "BLUE.RESUME", "name": "입사지원서 작성법 집중교육 1회", "match": "입사지원서", "codes": ["RESUME_EDU"], "need": 1, "unit": "건", "how": "취업진로지원과 입사지원서 작성법 집중교육에 참여"},
+        {"id": "BLUE.NCS", "name": "NCS/기업직무적성검사 1회(정답률 40% 이상)", "match": "NCS", "codes": ["NCS_TEST"], "need": 1, "unit": "건", "how": "취업진로지원과 모의고사에 응시(정답률 40% 이상)"},
+        {"id": "BLUE.INTERVIEW", "name": "AI 면접·면접기초교육 중 1", "match": "면접", "codes": ["AI_INTERVIEW", "INTERVIEW_BASIC"], "need": 1, "unit": "건", "how": "AI 면접 또는 면접 기초교육에 참여"},
+        {"id": "BLUE.FIELD", "name": "기업탐방·인턴십·현장실습 중 1", "match": "기업탐방", "codes": ["COMPANY_VISIT", "INTERNSHIP"], "need": 1, "unit": "건", "how": "학교·학과 주관 기업탐방, 인턴십, 현장실습 중 하나에 참여"}
+      ]
+    },
+    "RED": {
+      "total_min": 1650, "elective_min": 600,
+      "elective": ["JOB_SKILL", "JOB_COURSE", "MENTOR_GRADUATE", "CERT_MAJOR", "PUBLIC_CREDIT", "CERT_COMPUTER_1", "CONTEST_NATIONAL", "HISTORY_1", "KOREAN_1", "HANJA_1", "CERT_OFFICE_AUTO", "NCS_EDU", "JOB_BRIEFING"],
+      "required": [
+        {"id": "RED.PLAN", "name": "취업계획서", "match": "취업계획서", "codes": ["PLAN_4"], "need": 1, "unit": "건", "self_service": true, "how": "JUMP에서 4학년 취업계획서를 작성하고 포인트를 신청"},
+        {"id": "RED.COUNSEL", "name": "취업진로지원과 상담 1회(누적 2회)", "match": "상담 1회", "codes": ["COUNSEL"], "need": 2, "unit": "건", "self_service": true, "how": "JUMP에서 진로취업상담 예약"},
+        {"id": "RED.BOOK", "name": "독서감상문 3권(누적 12권)", "match": "독서감상문", "codes": ["BOOK"], "need": 12, "unit": "건", "self_service": true, "how": "권장도서 감상문 작성 후 JUMP 독서인증 신청"},
+        {"id": "RED.LANG", "name": "외국어수준 5등급 이상", "match": "외국어수준", "codes": ["LANG"], "level": 5, "need": 1, "unit": "건", "self_service": true, "how": "인정 시험 성적표를 첨부해 JUMP에서 포인트 신청"},
+        {"id": "RED.CLINIC", "name": "입사지원서 클리닉 1회", "match": "입사지원서", "codes": ["RESUME_CLINIC"], "need": 1, "unit": "건", "how": "취업진로지원과 입사지원서 클리닉에 참여(취업상담은 제외)"},
+        {"id": "RED.NCS", "name": "NCS/기업직무적성검사 1회(누적 2회, 정답률 40% 이상)", "match": "NCS", "codes": ["NCS_TEST"], "need": 2, "unit": "건", "how": "취업진로지원과 모의고사에 응시(정답률 40% 이상)"},
+        {"id": "RED.INTERVIEW", "name": "면접심화교육·면접캠프 중 1", "match": "면접심화", "codes": ["INTERVIEW_ADVANCED", "JOB_CAMP"], "need": 1, "unit": "건", "how": "면접 심화교육 또는 취업·면접캠프에 참여"},
+        {"id": "RED.AI", "name": "AI 면접", "match": "AI 면접", "codes": ["AI_INTERVIEW"], "need": 1, "unit": "건", "self_service": true, "how": "취업진로지원과 AI 인터뷰스튜디오에서 AI 면접 응시"}
+      ]
+    },
+    "ORANGE": {
+      "total_min": 400, "elective_min": 100, "points_from": "2026-03-01", "min_grade": 4,
+      "elective": ["MENTOR_GRADUATE", "CERT_MAJOR", "JOB_COURSE", "CONTEST_NATIONAL", "JOB_FAIR", "COMPANY_MASTER", "COMPANY_VISIT", "NCS_EDU"],
+      "required": [
+        {"id": "ORANGE.PLAN", "name": "취업계획서", "match": "취업계획서", "codes": ["PLAN_4"], "need": 1, "unit": "건", "self_service": true, "how": "JUMP에서 4학년 취업계획서를 작성하고 포인트를 신청"},
+        {"id": "ORANGE.LANG", "name": "외국어수준 4등급 이상", "match": "외국어수준", "codes": ["LANG"], "level": 4, "need": 1, "unit": "건", "self_service": true, "how": "인정 시험 성적표를 첨부해 JUMP에서 포인트 신청"},
+        {"id": "ORANGE.CLINIC", "name": "입사지원서 클리닉 1회", "match": "입사지원서", "codes": ["RESUME_CLINIC"], "need": 1, "unit": "건", "how": "취업진로지원과 입사지원서 클리닉에 참여(취업상담은 제외)"},
+        {"id": "ORANGE.INTERVIEW", "name": "면접심화교육·면접캠프 중 1", "match": "면접심화", "codes": ["INTERVIEW_ADVANCED", "JOB_CAMP"], "need": 1, "unit": "건", "how": "면접 심화교육 또는 취업·면접캠프에 참여"},
+        {"id": "ORANGE.AI", "name": "AI 면접 2회", "match": "AI 면접", "codes": ["AI_INTERVIEW"], "need": 2, "unit": "건", "self_service": true, "how": "취업진로지원과 AI 인터뷰스튜디오에서 AI 면접 응시"},
+        {"id": "ORANGE.BRIEFING", "name": "기업취업상담회·설명회 중 1", "match": "기업취업상담회", "codes": ["JOB_BRIEFING"], "need": 1, "unit": "건", "how": "기업채용 상담회 또는 채용설명회에 참가"}
+      ]
+    }
+  }
+}

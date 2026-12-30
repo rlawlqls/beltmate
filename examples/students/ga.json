@@ -1,0 +1,92 @@
+{
+ "label": "학생 가 · 1학년 · 목표 WHITE · 총점 부족 (가상)",
+ "student": {
+  "student_id": "ga",
+  "grade": 1,
+  "registered_semesters": 2,
+  "enrollment": "enrolled",
+  "current_belt": "NONE",
+  "target_belt": "WHITE",
+  "timetable": [],
+  "events": []
+ },
+ "snapshot": {
+  "synced_at": "2026-12-30T15:00:00",
+  "origin": "sample",
+  "current_belt": "NONE",
+  "total_is_estimate": false,
+  "book_count": 1,
+  "points": [],
+  "belt_items": [
+   {
+    "belt": "WHITE",
+    "section": "required",
+    "name": "대학생활계획서",
+    "reflected": true,
+    "details": [
+     {
+      "name": "1학년 대학생활계획서",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "WHITE",
+    "section": "required",
+    "name": "인성검사, 적성검사 中 택 1",
+    "reflected": false,
+    "details": [
+     {
+      "name": "성격검사(MBTI, LCSI)",
+      "met": false,
+      "required": "1건",
+      "short": "1건"
+     },
+     {
+      "name": "진로탐색검사",
+      "met": false,
+      "required": "1건",
+      "short": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "WHITE",
+    "section": "required",
+    "name": "독서감상문 3권(JBNU 권장도서 중)",
+    "reflected": false,
+    "details": [
+     {
+      "name": "독서감상문 3권",
+      "met": false,
+      "required": "3건",
+      "short": "2건"
+     }
+    ]
+   },
+   {
+    "belt": "WHITE",
+    "section": "required",
+    "name": "외국어수준 2등급 이상",
+    "reflected": true,
+    "details": [
+     {
+      "name": "TOEIC 2등급 (500 이상)",
+      "met": true,
+      "required": "1건"
+     }
+    ]
+   },
+   {
+    "belt": "WHITE",
+    "section": "total",
+    "name": "필수항목 포함 200점 이상 취득",
+    "reflected": false,
+    "required": "200점",
+    "short": "120점",
+    "details": []
+   }
+  ]
+ }
+}

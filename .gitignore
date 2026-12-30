@@ -1,0 +1,74 @@
+# 비밀 값: 키와 비밀번호는 절대 올리지 않는다
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+service-account*.json
+token*.json
+*secret*
+
+# 개인정보: 실제 학생 자료와 JUMP에서 받은 파일
+local/
+*.xlsx
+*.xls
+*.csv
+*성적*
+# JUMP 화면 캡처에는 이름과 학번이 보일 수 있다. 화면 개발에 쓰는 이미지만 허용한다.
+*.png
+*.jpg
+*.jpeg
+*.webp
+!frontend/public/**/*.png
+!frontend/public/**/*.jpg
+!frontend/public/**/*.jpeg
+!frontend/public/**/*.webp
+!frontend/src/**/*.png
+!frontend/src/**/*.jpg
+!frontend/src/**/*.jpeg
+!frontend/src/**/*.webp
+
+# 공지에서 내려받은 첨부와 포스터 (저작권·용량)
+downloads/
+*.hwp
+*.hwpx
+*.pdf
+*.zip
+
+# 실행 중에 생기는 자료
+*.db
+*.sqlite
+*.sqlite3
+logs/
+*.log
+runs/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Node (화면 개발용)
+node_modules/
+.next/
+.vite/
+coverage/
+
+# 편집기와 운영체제
+.vscode/
+.idea/
+.claude/
+.DS_Store
+Thumbs.db
+desktop.ini
+~$*

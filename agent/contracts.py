@@ -1,0 +1,344 @@
+"""A와 B가 주고받는 데이터 형식.
+
+시각은 모두 한국 시간이며 시간대 표시 없이 저장한다.
+시간대가 붙은 값이 들어오면 한국 시간으로 바꾼다.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Annotated, Generic, Literal, TypeVar
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+KST = timezone(timedelta(hours=9))
+
+
+def _to_kst(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(KST).replace(tzinfo=None)
+
+
+KstDatetime = Annotated[datetime, AfterValidator(_to_kst)]
+
+Belt = Literal["WHITE", "YELLOW", "BLUE", "RED", "ORANGE"]
+CurrentBelt = Literal["NONE", "WHITE", "YELLOW", "BLUE", "RED", "ORANGE"]
+Weekday = Literal["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
+Check = Literal["pass", "fail", "unknown"]
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# --- 공지 (B → A) ---------------------------------------------------------
+
+
+class NoticeImage(Model):
+    url: str
+    text: str | None = None
+
+
+class Attachment(Model):
+    name: str
+    url: str
+    text: str | None = None
+
+
+class Notice(Model):
+    notice_id: str
+    source: Literal["jbnu_notice", "career"] = "jbnu_notice"
+    url: str
+    title: str
+    department: str = ""
+    posted_at: date
+    body_text: str = ""
+    body_status: Literal["full", "attachment_only", "image_only", "login_required"] = "full"
+    images: list[NoticeImage] = []
+    attachments: list[Attachment] = []
+    content_hash: str = ""
+    fetched_at: KstDatetime | None = None
+
+
+# --- 학생 (B → A) ---------------------------------------------------------
+
+
+class TimetableEntry(Model):
+    day: Weekday
+    start: time
+    end: time
+    label: str = ""
+    valid_from: date
+    valid_to: date
+
+
+class EventEntry(Model):
+    start: KstDatetime
+    end: KstDatetime
+    label: str = ""
+
+
+class Student(Model):
+    student_id: str
+    grade: int | None = None
+    registered_semesters: int | None = None
+    enrollment: Literal["enrolled", "leave"] | None = None
+    current_belt: CurrentBelt = "NONE"
+    target_belt: Belt
+    timetable: list[TimetableEntry] = []
+    events: list[EventEntry] = []
+
+
+# --- JUMP 자료 (B → A) ----------------------------------------------------
+
+PointStatus = Literal["submitted", "approved", "rejected", "unknown"]
+
+
+class PointRecord(Model):
+    point_id: str
+    category: str
+    subcategory: str = ""
+    program_name: str = ""
+    offering_id: str | None = None
+    activity_code: str | None = None
+    points: float
+    status: PointStatus
+    status_text: str = ""
+    submitted_at: date | None = None
+    decided_at: date | None = None
+    reject_reason: str | None = None
+
+
+class BeltItemDetail(Model):
+    name: str
+    met: bool | None = None
+    earned: float | None = None
+    required: str | None = None
+    short: str | None = None
+
+
+class BeltItem(Model):
+    belt: Belt
+    section: Literal["required", "elective", "total"]
+    name: str
+    reflected: bool | None = None
+    required: str | None = None
+    short: str | None = None
+    details: list[BeltItemDetail] = []
+
+
+class JumpSnapshot(Model):
+    synced_at: KstDatetime
+    origin: Literal["excel", "manual", "sample"] = "excel"
+    current_belt: CurrentBelt | None = None
+    total_points: float | None = None
+    total_is_estimate: bool = False
+    book_count: int | None = None
+    points: list[PointRecord] = []
+    belt_items: list[BeltItem] = []
+
+
+# --- 이수 현황 (A → B) ----------------------------------------------------
+
+
+class Progress(Model):
+    have: float
+    need: float
+    short: float
+    unit: str
+
+
+class StatusItem(Model):
+    item_id: str
+    name: str
+    kind: Literal["required"] = "required"
+    status: Literal["done", "waiting", "missing", "unknown"]
+    progress: Progress
+    options: list[BeltItemDetail] = []
+    how: str = ""
+    self_service: bool = False
+    note: str = ""
+    offering_ids: list[str] = []
+    task_keys: list[str] = []
+
+
+class ElectiveStatus(Model):
+    earned: float
+    min: float
+    need: float
+    breakdown: list[BeltItemDetail] = []
+
+
+class TotalStatus(Model):
+    earned: float | None
+    min: float
+    need: float | None
+
+
+class StatusSummary(Model):
+    required_done: int
+    required_total: int
+
+
+class RequirementStatus(Model):
+    student_id: str
+    belt: Belt
+    target_belt: Belt
+    blocked_by: list[Belt] = []
+    summary: StatusSummary
+    items: list[StatusItem]
+    elective: ElectiveStatus
+    total: TotalStatus
+    complete: bool
+    data_origin: Literal["excel", "calculated"]
+    synced_at: KstDatetime
+    to_confirm: list[str] = []
+
+
+# --- 공지에서 뽑은 활동 ---------------------------------------------------
+
+T = TypeVar("T")
+FieldState = Literal["stated", "inferred", "missing", "check"]
+
+
+class Extracted(Model, Generic[T]):
+    """근거가 있는 값. state가 `check`면 값이 있어도 확정으로 쓰지 않는다."""
+
+    value: T | None = None
+    quote: str = ""
+    state: FieldState = "missing"
+    source: str = ""
+    note: str = ""
+
+    @property
+    def confirmed(self) -> bool:
+        return self.value is not None and self.state in ("stated", "inferred")
+
+
+class Session(Model):
+    date: date
+    start: time | None = None
+    end: time | None = None
+
+
+class Eligibility(Model):
+    found: bool = False
+    grades: list[int] = []
+    min_registered_semesters: int | None = None
+    enrollment: Literal["enrolled", "leave"] | None = None
+    exclude_extra_semester: bool = False
+    exclude_graduating: bool = False
+    other: list[str] = []
+    quote: str = ""
+
+
+class RequiredDocument(Model):
+    name: str
+    phase: Literal["at_apply", "after_apply"] = "at_apply"
+    due_at: KstDatetime | None = None
+
+
+OfferingKind = Literal["program", "survey", "info", "result"]
+CodeBasis = Literal["stated", "rule", "history", "guess", "none"]
+
+
+class Offering(Model):
+    offering_id: str
+    notice_id: str
+    program_key: str
+    name: str
+    kind: OfferingKind = "program"
+    belt_tags: list[str] = []
+    activity_code: str = "UNKNOWN"
+    code_basis: CodeBasis = "none"
+    claimed_points: Extracted[float] = Extracted[float]()
+    apply_open_at: Extracted[KstDatetime] = Extracted[KstDatetime]()
+    apply_close_at: Extracted[KstDatetime] = Extracted[KstDatetime]()
+    closed: bool = False
+    first_come: bool = False
+    capacity: int | None = None
+    sessions: list[Session] = []
+    sessions_state: FieldState = "missing"
+    sessions_quote: str = ""
+    activity_end: date | None = None
+    organizer: str = ""
+    total_hours: float | None = None
+    attendance_rule: Literal["all", "choose_one", "none", "unknown"] = "unknown"
+    eligibility: Eligibility = Eligibility()
+    apply_method: str = ""
+    apply_url: str | None = None
+    documents: list[RequiredDocument] = []
+    point_entry: Literal["org", "student", "unknown"] = "unknown"
+    point_timing: str = ""
+    warnings: list[str] = []
+    to_confirm: list[str] = []
+    unread: bool = False
+    posted_at: date | None = None
+    source_url: str = ""
+    extracted_by: Literal["rules", "llm", "manual"] = "rules"
+
+
+# --- 판단 결과 (A → B) ----------------------------------------------------
+
+Verdict = Literal["RECOMMEND", "CHECK_NEEDED", "REFERENCE", "NOT_FIT", "CLOSED"]
+
+
+class Fill(Model):
+    belt: Belt
+    kind: Literal["required", "elective", "total"]
+    points: float = 0
+    item_id: str | None = None
+    label: str = ""
+
+
+class MatchChecks(Model):
+    requirement: Check
+    eligibility: Check
+    schedule: Check
+    deadline: Check
+
+
+class MatchResult(Model):
+    student_id: str
+    offering_id: str
+    name: str
+    verdict: Verdict
+    fills: Fill | None = None
+    checks: MatchChecks
+    reasons: list[str] = []
+    warnings: list[str] = []
+    to_confirm: list[str] = []
+    apply_open_at: KstDatetime | None = None
+    apply_close_at: KstDatetime | None = None
+    source_url: str = ""
+    computed_at: KstDatetime
+
+
+# --- 할 일 (A → B) --------------------------------------------------------
+
+TaskType = Literal[
+    "apply",
+    "prepare_doc",
+    "attend",
+    "submit_doc",
+    "request_point",
+    "check_point",
+    "fix_reject",
+    "ask_office",
+]
+
+
+class Task(Model):
+    task_key: str
+    student_id: str
+    offering_id: str | None = None
+    program_key: str | None = None
+    type: TaskType
+    title: str
+    open_at: KstDatetime | None = None
+    due_at: KstDatetime | None = None
+    status: Literal["todo", "done", "cancelled"] = "todo"
+    reason: str = ""
+    priority: int = 5
+    source_url: str = ""
