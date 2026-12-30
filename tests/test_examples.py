@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +15,14 @@ def test_example_students_match_the_contract():
     for path in files:
         data = json.loads(path.read_text(encoding="utf-8"))
         Student(**data["student"]), JumpSnapshot(**data["snapshot"])
+
+
+def test_agent_runs_both_scenarios():
+    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    done = subprocess.run([sys.executable, "-m", "agent", "run"], cwd=ROOT, env=env, capture_output=True, timeout=60)
+    text = done.stdout.decode("utf-8")
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    assert "일정 5개" in text and "첨부 읽기 - 큰사람포인트 정보를 찾지 못했습니다." in text
 
 
 def test_demo_runs():

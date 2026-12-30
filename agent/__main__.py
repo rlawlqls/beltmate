@@ -1,6 +1,7 @@
 """명령줄에서 확인하기.
 
 python -m agent demo
+python -m agent run
 python -m agent status 벨트이수현황.xlsx 포인트승인내역.xlsx --current BLUE --target RED
 """
 
@@ -12,12 +13,15 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from .contracts import JumpSnapshot, Notice, RequirementStatus, Student
+from .contracts import AgentRun, JumpSnapshot, Notice, RequirementStatus, Student
+from .fetch import load
 from .jump_excel import JumpExcelError, build_snapshot
-from .llm import model_from_env
+from .llm import load_env, model_from_env
 from .pipeline import Overview, overview, read_notices, select
 from .requirements import requirement_status
+from .runner import on_notice, on_select
 from .tasks import MemoryStore
+from .tools import MemoryServices
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
 BELTS = ["WHITE", "YELLOW", "BLUE", "RED", "ORANGE"]
@@ -60,12 +64,16 @@ def show_overview(result: Overview) -> None:
         print(f"  {VERDICTS[match.verdict]}  {match.name} - {match.reasons[0] if match.reasons else ''}")
 
 
+def _example(*parts: str):
+    return json.loads(EXAMPLES.joinpath(*parts).read_text(encoding="utf-8"))
+
+
 def demo(now: datetime) -> None:
-    rows = json.loads((EXAMPLES / "notices" / "notices.json").read_text(encoding="utf-8"))
+    rows = _example("notices", "notices.json")
     offerings = [o for e in read_notices([Notice(**r) for r in rows], model=model_from_env()) for o in e.offerings]
     print(f"기준 시각 {now:%Y-%m-%d %H:%M} · 공지 {len(rows)}건에서 활동 {len(offerings)}개를 읽었습니다.")
-    for path in sorted((EXAMPLES / "students").glob("*.json")):
-        data = json.loads(path.read_text(encoding="utf-8"))
+    for name in ("ga.json", "na.json"):
+        data = _example("students", name)
         student, snapshot, store = Student(**data["student"]), JumpSnapshot(**data["snapshot"]), MemoryStore()
         print(f"\n{'=' * 60}\n{data['label']}")
         result = overview(student, snapshot, offerings, store, now)
@@ -79,6 +87,51 @@ def demo(now: datetime) -> None:
                 print(f"  {task.title} · {due} · {task.reason}")
 
 
+TOOLS = {
+    "read_poster": "포스터 읽기", "read_attachment": "첨부 읽기", "search_notices": "공지 검색", "open_notice": "찾은 공지 열기",
+    "extract_notice": "신청 정보 뽑기", "check_students": "학생과 비교", "finish": "조사 끝내기",
+    "send_notification": "알림 보내기", "upsert_task": "할 일 저장", "upsert_calendar_event": "캘린더 저장",
+}
+DECIDED = {"model": "AI", "rules": "규칙", "code": "코드"}
+
+
+def show_run(run: AgentRun) -> None:
+    for step in run.steps:
+        print(f"  {step.number}. [{DECIDED[step.chosen_by]}] {TOOLS.get(step.tool, step.tool)}{'' if step.ok else ' (안 됨)'} - {step.why}")
+        print(f"       → {step.result}")
+    print(f"  결과: {run.summary}")
+    if run.model:
+        print(f"  모델 {run.model} · 입력 {run.input_tokens:,} · 출력 {run.output_tokens:,}토큰 · {run.took_ms / 1000:.0f}초")
+
+
+def run_agent(now: datetime, live: bool) -> None:
+    """설계 문서 9-1의 두 상황을 처음부터 끝까지 실행한다."""
+    model = model_from_env()
+    board = [Notice(**row) for row in _example("notices", "notices.json")]
+    people = [(Student(**d["student"]), JumpSnapshot(**d["snapshot"])) for d in (_example("students", n) for n in ("ga.json", "na.json"))]
+    services = MemoryServices(board)
+    print("다음 행동은 AI 모델이 고릅니다." if model else "AI 키가 없어 다음 행동을 정해진 규칙으로 고릅니다.")
+
+    print("\n[상황 1] 취업진로처에 제목만 보이는 글이 올라왔습니다.")
+    first = on_notice(Notice(**_example("notices", "career.json")), people, services, now, load, model)
+    show_run(first)
+    chosen = next((o for o in first.offerings if "면접" in o.name), None)
+    if chosen:
+        print(f"\n  학생 나가 '{chosen.name}'을 골랐습니다.")
+        show_run(on_select(*people[1], chosen, services, now))
+
+    print("\n[상황 2] 본문이 비어 있고 포스터와 첨부만 있는 공지가 올라왔습니다.")
+    contest = next(n for n in board if n.notice_id == "221625")
+    if live:
+        contest = contest.model_copy(update={
+            "images": [i.model_copy(update={"text": None}) for i in contest.images],
+            "attachments": [a.model_copy(update={"text": None}) for a in contest.attachments],
+        })
+    else:
+        print("  (포스터와 첨부의 글은 미리 옮겨 둔 예시입니다. --live를 붙이면 학교 서버에서 받아 직접 읽습니다.)")
+    show_run(on_notice(contest, people, services, now, load, model))
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -86,14 +139,21 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     show = commands.add_parser("demo", help="예시 공지와 가상 학생으로 ①~④를 실행")
     show.add_argument("--now", type=datetime.fromisoformat, default=datetime(2026, 12, 30, 15))
+    agent = commands.add_parser("run", help="M6 에이전트를 두 가지 상황에서 실행")
+    agent.add_argument("--now", type=datetime.fromisoformat, default=datetime(2026, 12, 30, 15))
+    agent.add_argument("--live", action="store_true", help="포스터와 첨부를 학교 서버에서 받아 읽기")
     read = commands.add_parser("status", help="JUMP 엑셀로 남은 요건 보기")
     read.add_argument("files", nargs="+", type=Path)
     read.add_argument("--current", choices=["NONE", *BELTS], default="NONE")
     read.add_argument("--target", choices=BELTS, required=True)
     read.add_argument("--grade", type=int)
     args = parser.parse_args()
+    load_env()
     if args.command == "demo":
         demo(args.now)
+        return 0
+    if args.command == "run":
+        run_agent(args.now, args.live)
         return 0
     try:
         snapshot = build_snapshot([f.read_bytes() for f in args.files], datetime.now().replace(microsecond=0), args.current)
