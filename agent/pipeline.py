@@ -42,11 +42,14 @@ def read(notice: Notice, load: Loader | None = None, model: NoticeModel | None =
 
 
 _REPOST = re.compile(r"연장|변경|정정|연기|추가\s*(?:인원\s*)?(?:모집|신청|접수)|재\s*(?:공지|안내|모집)")
+# 제목은 그대로 두고 첨부 이름에만 적기도 한다. '일정 변경 신청서' 같은 서식은 넣지 않는다.
+_REPOST_FILE = re.compile(r"(?:기한|기간)\s*(?:재\s*)?연장|정정|추가\s*모집|재\s*(?:공지|안내|모집)")
 
 
 def mark_repost(notice: Notice, offerings: list[Offering]) -> None:
+    again = bool(_REPOST.search(notice.title)) or any(_REPOST_FILE.search(a.name) for a in notice.attachments)
     for offering in offerings:
-        offering.repost = bool(_REPOST.search(notice.title))
+        offering.repost = again
 
 
 # --- 같은 활동 잇기 --------------------------------------------------------------

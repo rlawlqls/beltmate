@@ -63,9 +63,9 @@ def extract(
     kind = _kind(notice, bundle)
     problems = list(bundle.problems)
     offerings = [_finish(o, notice, bundle, kind) for o in _by_rules(notice, bundle, kind)]
-    if model is not None and kind in ("program", "survey"):
+    if (ask := getattr(model, "extract", None)) and kind in ("program", "survey"):
         try:
-            draft = model.extract(notice.title, notice.department, notice.posted_at, bundle.text)
+            draft = ask(notice.title, notice.department, notice.posted_at, bundle.text)
         except ModelError as error:
             problems.append(f"{error} 규칙으로 읽은 결과입니다.")
         else:
@@ -1121,12 +1121,14 @@ def _from_draft(draft: DraftOffering, notice: Notice, bundle: Bundle, rules: Off
         setattr(offering, name, value)
 
     if draft.points.value is not None:
-        numbers = [v for _, v in _point_clauses(draft.points.quote)] or [float(n) for n in re.findall(r"\d+", draft.points.quote)]
+        numbers = [v for _, v in _point_clauses(draft.points.quote)]
+        if not numbers and not _PRIZE.search(draft.points.quote):
+            numbers = [float(n) for n in re.findall(r"\d+", draft.points.quote)]
         try:
             claimed = float(re.sub(r"[^\d.]", "", draft.points.value))
         except ValueError:
             claimed = None
-        ok = claimed is not None and claimed in numbers and source_of(draft.points.quote) and not _PRIZE.search(draft.points.quote)
+        ok = claimed is not None and claimed in numbers and source_of(draft.points.quote)
         offering.claimed_points = Extracted[float](
             value=claimed, quote=draft.points.quote, source=source_of(draft.points.quote),
             state="stated" if ok else "check", note="" if ok else "점수의 근거를 원문에서 확인하지 못했습니다.",

@@ -2,6 +2,7 @@
 
 python -m agent demo
 python -m agent run
+python -m agent poster
 python -m agent status 벨트이수현황.xlsx 포인트승인내역.xlsx --current BLUE --target RED
 """
 
@@ -9,15 +10,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from .contracts import AgentRun, EventEntry, JumpSnapshot, Notice, RequirementStatus, Student
-from .fetch import load
+from .fetch import FetchError, load
 from .jump_excel import JumpExcelError, build_snapshot
-from .llm import load_env, model_from_env
+from .llm import ModelError, load_env, model_from_env
 from .pipeline import Overview, overview, read_notices, select
+from .readers import read_file
 from .requirements import requirement_status
 from .runner import on_change, on_notice, on_select
 from .tasks import MemoryStore
@@ -110,7 +113,10 @@ def run_agent(now: datetime, live: bool) -> None:
     board = [Notice(**row) for row in _example("notices", "notices.json")]
     people = [(Student(**d["student"]), JumpSnapshot(**d["snapshot"])) for d in (_example("students", n) for n in ("ga.json", "na.json"))]
     services = MemoryServices(board)
-    print("다음 행동은 AI 모델이 고릅니다." if model else "AI 키가 없어 다음 행동을 정해진 규칙으로 고릅니다.")
+    if hasattr(model, "chat"):
+        print("다음 행동은 AI 모델이 고릅니다.")
+    else:
+        print("AI 모델은 포스터를 읽을 때만 씁니다." if model else "AI 키가 없어 다음 행동을 정해진 규칙으로 고릅니다.")
 
     print("\n[상황 1] 취업진로처에 제목만 보이는 글이 올라왔습니다.")
     first = on_notice(Notice(**_example("notices", "career.json")), people, services, now, load, model)
@@ -149,6 +155,38 @@ def run_agent(now: datetime, live: bool) -> None:
     _show_sent(services)
 
 
+def read_poster(path: Path | None) -> int:
+    """이미지 하나만 읽어 본다. 모델을 한 번만 부르므로 키를 처음 확인할 때 좋다."""
+    model = model_from_env()
+    if model is None:
+        print("AI 키가 없습니다. .env에 GEMINI_API_KEY나 ANTHROPIC_API_KEY를 넣어 주세요.", file=sys.stderr)
+        return 1
+    known = ""
+    if path:
+        name, data = path.name, path.read_bytes()
+    else:
+        notice = next(n for n in (Notice(**row) for row in _example("notices", "notices.json")) if n.notice_id == "221625")
+        name, known = notice.title, notice.images[0].text or ""
+        data = load(notice.images[0].url)
+    images = read_file(path.name if path else "포스터.jpg", data).images
+    if not images:
+        print("이미지나 스캔한 PDF가 아닙니다.", file=sys.stderr)
+        return 1
+    try:
+        text = model.read_images(images)
+    except ModelError as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"[{name}]\n{text}\n")
+    used = model.usage
+    print(f"모델 {used.model} · 입력 {used.input_tokens:,} · 출력 {used.output_tokens:,}토큰" if used.model else "전에 읽어 저장해 둔 결과입니다.")
+    if known:
+        numbers = lambda t: set(re.findall(r"\d+", t))
+        missing = sorted(numbers(known) - numbers(text), key=int)
+        print("사람이 옮긴 글에 있는 숫자를 모두 읽었습니다." if not missing else f"사람이 옮긴 글에는 있는데 읽지 못한 숫자: {', '.join(missing)}")
+    return 0
+
+
 def _show_sent(services: MemoryServices) -> None:
     note = list(services.sent.values())[-1]
     print(f"  보낸 알림: {note.title}\n       {note.body}")
@@ -164,6 +202,8 @@ def main() -> int:
     agent = commands.add_parser("run", help="에이전트를 네 가지 상황에서 실행")
     agent.add_argument("--now", type=datetime.fromisoformat, default=datetime(2026, 12, 30, 15))
     agent.add_argument("--live", action="store_true", help="포스터와 첨부를 학교 서버에서 받아 읽기")
+    poster = commands.add_parser("poster", help="AI 모델로 포스터 하나만 읽어 보기")
+    poster.add_argument("file", nargs="?", type=Path, help="이미지나 PDF. 없으면 예시 공지의 포스터를 학교 서버에서 받는다")
     read = commands.add_parser("status", help="JUMP 엑셀로 남은 요건 보기")
     read.add_argument("files", nargs="+", type=Path)
     read.add_argument("--current", choices=["NONE", *BELTS], default="NONE")
@@ -177,6 +217,12 @@ def main() -> int:
     if args.command == "run":
         run_agent(args.now, args.live)
         return 0
+    if args.command == "poster":
+        try:
+            return read_poster(args.file)
+        except (FetchError, OSError) as error:
+            print(f"파일을 읽지 못했습니다: {error}", file=sys.stderr)
+            return 1
     try:
         snapshot = build_snapshot([f.read_bytes() for f in args.files], datetime.now().replace(microsecond=0), args.current)
     except (JumpExcelError, OSError) as error:
