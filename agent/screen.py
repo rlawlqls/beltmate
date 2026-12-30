@@ -12,9 +12,9 @@ from typing import Literal
 from .assistant import Message, Option, tell
 from .contracts import Button, CheckIn, JumpSnapshot, KstDatetime, MatchResult, Model, Offering, RequirementStatus, Student
 from .marks import carry
-from .match import DAYS, core, say_day, say_deadline, say_when
+from .match import DAYS, clash, core, say_day, say_deadline, say_when, session_end
 from .next_action import Change
-from .pipeline import latest, overview
+from .pipeline import latest, overview, sibling
 from .plan import Plan, make_plan
 from .rules import activity_name, belt_rule, belts_before, code_of
 from .tasks import TaskStore, my_days
@@ -57,6 +57,7 @@ class Card(Model):
     role: str
     label: str
     chip: str  # 선택 +20점
+    points: float | None = None  # 공지에서 확인한 점수
     name: str
     organizer: str
     due: KstDatetime | None = None
@@ -98,7 +99,8 @@ class Meter(Model):
     have: float | None
     need: float
     left: float | None
-    waiting: float = 0  # 승인을 기다리거나 들어왔다고 표시한 점수
+    waiting: float = 0  # 승인을 기다리는 점수
+    marked: float = 0  # 들어왔다고 표시했지만 아직 엑셀로 확인하지 않은 점수
     planned: float | None = None  # 계획한 활동을 모두 했을 때
 
 
@@ -126,6 +128,7 @@ class Entry(Model):
     kind: Literal["deadline", "belt", "mine"]
     number: int | None = None  # Student.events의 순서
     weekly: int | None = None  # Student.timetable의 순서
+    past: bool = False  # 이미 끝났는지
     source_url: str = ""
 
 
@@ -145,12 +148,16 @@ class Screen(Model):
     plan: Plan
     cards: list[Card]  # 알릴 공지. 맨 앞이 지금 권하는 활동
     others: list[Card]  # 알릴 필요가 없는 공지
-    others_count: int = 0  # 맨 앞 활동과 이미 고른 활동을 뺀 공지 수
+    others_count: int = 0  # 맨 앞 활동과 이미 고른 활동을 뺀 공지 수. 펼치면 보이는 수와 같다.
     others_text: str = ""
+    plain_count: int = 0  # 신청할 활동이 없어 목록에 넣지 않은 안내 공지 수
     going: list[CheckIn]  # 고른 활동과 지금 누를 버튼
     todos: list[Todo]
     filled: list[Filled]
     breakdown: list[Part]  # 선택 점수의 구성
+    points_loaded: bool = False  # 포인트 승인내역이 있는지
+    rejected: list[Filled] = []  # 반려된 포인트
+    accepts: dict[str, list[str]] = {}  # 필수 항목마다 이수현황에 적힌 인정 기준. 예: TOEIC 4등급 (700 이상)
     entries: list[Entry]
     changes: list[Change] = []
     notes: list[str] = []
@@ -168,21 +175,46 @@ def build(
     results = {m.offering_id: m for m in view.matches}
     mine = {c.program_key for c in view.check_ins}
     picked = [o for o in current if o.program_key in mine]
-    messages = tell(student, carry(snapshot, current, store.list_tasks(student.student_id)), current, now, picked, plan.prefer)
-    cards = [_card(student, status, m, by_id, results, now) for m in messages if not any(by_id[o.offering_id].program_key in mine for o in m.options)]
+    # 한 공지에서 하나를 골랐으면 남은 활동만 다시 본다. 고른 것과 같은 활동의 다른 회차는 뺀다.
+    chosen: dict[str, list[Offering]] = {}
+    for o in picked:
+        chosen.setdefault(o.notice_id, []).append(o)
+    left = [o for o in current if o.program_key not in mine and not sibling(o, chosen.get(o.notice_id, []))]
+    messages = tell(student, carry(snapshot, current, store.list_tasks(student.student_id)), left, now, picked, plan.prefer)
+    messages = [m for m in messages if m.notice_id not in chosen or not m.quiet or m.dismissed]
+    cards = [_card(student, status, m, by_id, results, now) for m in messages]
+    for c in cards:
+        if names := ", ".join(f"'{o.name}'" for o in chosen.get(c.notice_id, [])):
+            c.notes.append(f"이 공지의 {josa(names, '은')} 이미 고르셨어요.")
+    going = [c.model_copy(update={"note": next((_overlap(student, o, now) for o in picked if o.program_key == c.program_key), "")}) if c.stage in ("chosen", "applied") else c for c in view.check_ins]
     order = {i: n for n, s in enumerate(plan.steps) if s.when == "now" for i in s.offering_ids}
     # 지금 바로 신청할 수 있는 것을 먼저 권한다.
     loud = sorted((c for c in cards if not c.quiet), key=lambda c: (bool(c.opens_text), min((order.get(r.offering_id, 99) for r in c.rows), default=99)))
     others = [c for c in cards if c.quiet]
-    total, gone = max(checked, len(messages)), len(messages) - len(cards)  # gone은 이미 고른 활동의 공지
+    gone = len(set(chosen) - {c.notice_id for c in cards})  # 고른 활동만 있어 목록에서 뺀 공지
+    total = max(checked, len(cards) + gone)
     return Screen(
         label=label, student=student, now=now, synced_at=status.synced_at, data_origin="manual" if snapshot.origin == "manual" else status.data_origin,
-        headline=_headline(total, loud, view.check_ins), belt=status.belt, belt_headline=plan.headline, complete=status.complete,
+        headline=_headline(total, loud, going), belt=status.belt, belt_headline=plan.headline, complete=status.complete,
         ready=bool(status.pending and status.pending.ready and not status.complete), belts=_belts(student, snapshot, status),
-        meters=_meters(status, plan), plan=plan, cards=loud, others=others, others_count=max(total - bool(loud) - gone, 0), others_text=_others(loud, others, total - gone - len(cards)), going=view.check_ins,
+        meters=_meters(status, plan), plan=plan, cards=loud, others=others, others_count=len(cards) - bool(loud), others_text=_others(loud, others), plain_count=total - gone - len(cards), going=going,
         todos=_todos(view, plan, now), filled=_filled(status, snapshot), breakdown=[Part(name=d.name, points=d.earned) for d in status.elective.breakdown],
-        entries=_entries(student, picked, view.check_ins, loud, now), changes=view.changes, notes=[*view.warnings, *view.actions.to_confirm, *status.to_confirm],
+        points_loaded=snapshot.has_points, rejected=[Filled(name=r.program_name or r.subcategory or r.category, detail=f"{r.points:g}점" + (f", {r.reject_reason}" if r.reject_reason else "")) for r in snapshot.points if r.status == "rejected"],
+        accepts={i.item_id: [o.name for o in i.options if o.name] for i in status.items if len(i.options) > 1},
+        entries=_entries(student, picked, going, loud, now), changes=view.changes, notes=[*view.warnings, *view.actions.to_confirm, *status.to_confirm],
     )
+
+
+def _overlap(student: Student, offering: Offering, now: datetime) -> str:
+    """고른 활동이 내 일정과 겹치면 그 말. 고른 뒤에 넣은 일정도 여기서 알린다."""
+    if offering.attendance_rule == "none" or offering.sessions_state == "check":
+        return ""
+    ahead = [s for s in offering.sessions if session_end(s) >= now]
+    found = [(s, label) for s in ahead if (label := clash(student, s)[0])]
+    if not found or offering.attendance_rule == "choose_one" and len(found) < len(ahead):
+        return ""
+    session, label = found[0]
+    return f"{say_day(session.date)} '{label}'{josa(label, '와').removeprefix(label)} 시간이 겹쳐요."
 
 
 def _headline(total: int, loud: list[Card], going: list[CheckIn]) -> str:
@@ -196,14 +228,13 @@ def _headline(total: int, loud: list[Card], going: list[CheckIn]) -> str:
     return f"공지 {total}개 중 {count} 지금 필요해요"
 
 
-def _others(loud: list[Card], others: list[Card], plain: int) -> str:
-    """plain은 신청할 활동이 없는 안내 공지의 수."""
+def _others(loud: list[Card], others: list[Card]) -> str:
     count = lambda *roles: sum(c.role in roles and not c.dismissed for c in others)
     said = [(len(loud) - 1, "함께 볼 만함"), (count("taken", "done"), "이미 채움"), (sum(c.dismissed for c in others), "관심 없음")]
     missed = [_missed(c.role, c.rows) for c in others if not c.dismissed]
     said += [(missed.count(name), name) for name in ("일정과 겹침", "신청 마감")]
     rest = len(others) - sum(n for n, _ in said[1:])
-    return ", ".join(f"{name} {n}개" for n, name in [*said, (rest, "지금 필요 없음"), (plain, "활동 안내 아님")] if n > 0)
+    return ", ".join(f"{name} {n}개" for n, name in [*said, (rest, "지금 필요 없음")] if n > 0)
 
 
 def _missed(role: str, rows: list[Row]) -> str:
@@ -246,7 +277,7 @@ def _card(student: Student, status: RequirementStatus, message: Message, by_id: 
     line = " ".join([*(said[:1] if message.pick or message.quiet or not effect else []), effect]).strip() or message.lines[1]
     closes = result.apply_close_at
     return Card(
-        notice_id=message.notice_id, role=message.role, label=message.label, chip=_chip(message, offering), name=message.name, organizer=offering.organizer,
+        notice_id=message.notice_id, role=message.role, label=message.label, chip=_chip(message, offering), points=offering.claimed_points.value if offering.claimed_points.confirmed else None, name=message.name, organizer=offering.organizer,
         due=closes, due_text=say_deadline(closes) if closes else "", days_left=_days_left(closes, now), line=line,
         opens_text=say_when(result.apply_open_at) if result.apply_open_at and result.apply_open_at > now else "",
         why=said[0] if message.pick and said else "",
@@ -410,10 +441,10 @@ def _meters(status: RequirementStatus, plan: Plan) -> list[Meter]:
     s, e, t, p = status.summary, status.elective, status.total, status.pending
     rows = [Meter(key="required", label="필수 항목", unit="개", have=s.required_done, need=s.required_total, left=s.required_total - s.required_done, planned=plan.forecast.required_done)]
     if e.min:
-        waiting = p.waiting_elective + p.approved_elective if p else 0
-        rows.append(Meter(key="elective", label="선택 점수", unit="점", have=e.earned, need=e.min, left=e.need, waiting=waiting, planned=plan.forecast.elective))
-    waiting = p.waiting_total + p.approved_total if p else 0
-    return [*rows, Meter(key="total", label="총점", unit="점", have=t.earned, need=t.min, left=t.need, waiting=waiting, planned=plan.forecast.total)]
+        waiting, marked = (p.waiting_elective, p.approved_elective) if p else (0, 0)
+        rows.append(Meter(key="elective", label="선택 점수", unit="점", have=e.earned, need=e.min, left=e.need, waiting=waiting, marked=marked, planned=plan.forecast.elective))
+    waiting, marked = (p.waiting_total, p.approved_total) if p else (0, 0)
+    return [*rows, Meter(key="total", label="총점", unit="점", have=t.earned, need=t.min, left=t.need, waiting=waiting, marked=marked, planned=plan.forecast.total)]
 
 
 def _filled(status: RequirementStatus, snapshot: JumpSnapshot) -> list[Filled]:
@@ -439,22 +470,27 @@ def _entries(student: Student, picked: list[Offering], going: list[CheckIn], lou
     """신청 마감, 고른 활동, 내 일정."""
     since, until = now.date() - timedelta(days=31), now.date() + timedelta(days=120)
     stage = {c.program_key: c.stage for c in going}
-    rows = [Entry(day=c.due.date(), clock=_clock(c.due), title=f"{c.name} 신청 마감", kind="deadline", source_url=c.source_url) for c in loud if c.due]
+    rows = [Entry(day=c.due.date(), clock=_clock(c.due), title=f"{c.name} 신청 마감", kind="deadline", past=c.due < now, source_url=c.source_url) for c in loud if c.due]
     for o in picked:
         if stage[o.program_key] == "chosen" and o.apply_close_at.confirmed:
-            rows.append(Entry(day=o.apply_close_at.value.date(), clock=_clock(o.apply_close_at.value), title=f"{o.name} 신청 마감", kind="deadline", source_url=o.source_url))
+            rows.append(Entry(day=o.apply_close_at.value.date(), clock=_clock(o.apply_close_at.value), title=f"{o.name} 신청 마감", kind="deadline", past=o.apply_close_at.value < now, source_url=o.source_url))
         # 하루만 가는데 어느 날인지 모르면 넣지 않는다.
         if o.sessions_state != "check" and not (o.attendance_rule == "choose_one" and len(o.sessions) > 1):
-            rows += [Entry(day=s.date, clock=_span(s.start, s.end), title=o.name, kind="belt", source_url=o.source_url) for s in o.sessions]
+            rows += [Entry(day=s.date, clock=_span(s.start, s.end), title=o.name, kind="belt", past=_over(s.date, s.end, now), source_url=o.source_url) for s in o.sessions]
     for number, e in enumerate(student.events):
-        rows.append(Entry(day=e.start.date(), clock=f"{e.start:%H:%M}~{e.end:%H:%M}", title=e.label or "일정", kind="mine", number=number))
+        rows.append(Entry(day=e.start.date(), clock=f"{e.start:%H:%M}~{e.end:%H:%M}", title=e.label or "일정", kind="mine", past=e.end <= now, number=number))
     for number, t in enumerate(student.timetable):
         day = max(since, t.valid_from)
         while day <= min(until, t.valid_to):
             if DAYS[day.weekday()] == t.day:
-                rows.append(Entry(day=day, clock=f"{t.start:%H:%M}~{t.end:%H:%M}", title=t.label or "수업", kind="mine", weekly=number))
+                rows.append(Entry(day=day, clock=f"{t.start:%H:%M}~{t.end:%H:%M}", title=t.label or "수업", kind="mine", past=_over(day, t.end, now), weekly=number))
             day += timedelta(days=1)
     return sorted((r for r in rows if since <= r.day <= until), key=lambda r: (r.day, r.clock or "24"))
+
+
+def _over(day: date, end: time | None, now: datetime) -> bool:
+    """끝나는 시각을 모르면 그날이 지나야 끝난 것으로 본다."""
+    return datetime.combine(day, end or time.max) <= now
 
 
 def _span(start: time | None, end: time | None) -> str:
