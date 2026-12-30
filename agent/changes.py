@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 from .contracts import Eligibility, FieldChange, MatchResult, Offering, OfferingChange, Session
 from .extract import squash
-from .match import say_when
+from .match import say_deadline, say_when
 
 URGENT = timedelta(hours=48)
 
@@ -34,13 +34,13 @@ def _closed(old: Offering, new: Offering) -> list[FieldChange]:
 def _deadline(old: Offering, new: Offering) -> list[FieldChange]:
     a, b = old.apply_close_at, new.apply_close_at
     if b.confirmed and not a.confirmed:
-        return [FieldChange(kind="deadline_set", after=say_when(b.value), text=f"신청 마감은 {say_when(b.value)}입니다.")]
+        return [FieldChange(kind="deadline_set", after=say_deadline(b.value), text=f"신청 마감은 {say_deadline(b.value)}입니다.")]
     if a.confirmed and b.confirmed and a.value != b.value:
         later = b.value > a.value
-        text = f"신청 마감이 {say_when(a.value)}에서 {say_when(b.value)}{'로 늦춰졌습니다' if later else '로 당겨졌습니다'}."
-        return [FieldChange(kind="deadline_later" if later else "deadline_earlier", before=say_when(a.value), after=say_when(b.value), text=text)]
+        text = f"신청 마감이 {say_deadline(a.value)}에서 {say_deadline(b.value)}{'로 늦춰졌습니다' if later else '로 당겨졌습니다'}."
+        return [FieldChange(kind="deadline_later" if later else "deadline_earlier", before=say_deadline(a.value), after=say_deadline(b.value), text=text)]
     if a.confirmed and b.value and b.state == "check":
-        return [FieldChange(kind="deadline_unsure", before=say_when(a.value), after=b.note,
+        return [FieldChange(kind="deadline_unsure", before=say_deadline(a.value), after=b.note,
                             text=f"신청 마감 안내가 바뀐 것 같습니다. {b.note} 원문을 확인해 주세요.")]
     return []
 
@@ -102,7 +102,7 @@ def _documents(old: Offering, new: Offering) -> list[FieldChange]:
 
 
 def _eligibility(old: Offering, new: Offering) -> list[FieldChange]:
-    rules = lambda e: e.model_dump(include={"grades", "min_registered_semesters", "enrollment", "exclude_extra_semester", "exclude_graduating"})
+    rules = lambda e: e.model_dump(include={"grades", "min_registered_semesters", "max_registered_semesters", "enrollment", "exclude_extra_semester", "exclude_graduating"})
     a, b = old.eligibility, new.eligibility
     if not (a.found and b.found) or rules(a) == rules(b):
         return []

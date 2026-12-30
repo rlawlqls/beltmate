@@ -5,7 +5,7 @@
 - on_change: 이미 읽은 공지의 내용이 바뀌었을 때
 - on_select: 학생이 활동을 골랐을 때
 - on_sync: JUMP 자료를 새로 받았을 때
-- check_deadlines: 정해진 시간마다. 마감이 가까운 활동을 알린다.
+- check_deadlines: 정해진 시간마다. 다가온 마감과 활동이 끝난 뒤 할 일을 알린다.
 """
 
 from __future__ import annotations
@@ -13,20 +13,22 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
-from itertools import groupby
+from itertools import count, groupby
 from time import perf_counter
 
-from .changes import URGENT, compare_offerings, for_chosen, for_recommended, new_documents
+from .changes import URGENT, compare_offerings, for_chosen, for_recommended, new_documents, say_sessions
 from .contracts import (
-    AgentRun, AgentStep, CalendarEvent, JumpSnapshot, MatchResult, Notice, Notification, Offering, OfferingChange, Student, Task,
+    AgentRun, AgentStep, CalendarEvent, JumpSnapshot, MatchResult, Notice, Notification, Offering, OfferingChange, RequirementStatus,
+    Student, Task,
 )
-from .extract import Extraction, extract, program_key, squash
+from .extract import Extraction, squash
 from .llm import ModelError, NoticeModel, ToolResult, Usage
-from .match import judge, say_when
-from .pipeline import Overview, latest, overview, select
+from .match import blockers, judge, overlaps, say_deadline, say_when
+from .next_action import URGENT_DAYS, Following, ask_applied, following, rejection_id, unseen, why_upload
+from .pipeline import Overview, find, history, latest, mark_repost, moved, named, order, overview, read, select, sibling
 from .requirements import requirement_status
 from .sources import Loader
-from .tasks import cancel_tasks, path_tasks, save, task_key
+from .tasks import REVIEW_DAYS, activity_end, applied, by_program, cancel_tasks, checked, path_tasks, save, task_key
 from .tools import SPECS, Desk, Services, missing, next_by_rule
 
 MAX_CALLS = 12
@@ -68,31 +70,57 @@ def on_notice(
     if desk.extraction is None:  # 한도에 걸려도 읽은 데까지는 정리한다.
         log.step("extract_notice", "code", lambda: desk.use("extract_notice", {"why": "읽은 데까지 정리합니다."}))
 
-    run, found = log.run, desk.extraction.offerings
+    run, found, unclear = log.run, desk.extraction.offerings, []
     run.problems = desk.problems
-    if not found and desk.extraction.cancelled:  # 취소만 알리는 공지
-        key = program_key(desk.notice, "")
+    mark_repost(desk.notice, found)
+    if not found and (desk.extraction.cancelled or desk.extraction.ended):  # 취소나 조기 종료만 알리는 공지
+        sure, unclear = find(desk.notice, [o for o in known if o.notice_id != notice.notice_id])
         found = [
-            _cancelled(o, desk.notice).model_copy(update={
+            _stopped(o, desk.notice, desk.extraction).model_copy(update={
                 "notice_id": notice.notice_id, "offering_id": f"{notice.notice_id}-{number}", "posted_at": desk.notice.posted_at,
             })
-            for number, o in enumerate((o for o in latest(list(known)) if o.program_key == key), 1)
+            for number, o in enumerate(sure, 1)
         ]
     ids = {o.offering_id for o in found}
     old = {o.program_key: o for o in latest([o for o in known if o.offering_id not in ids])}
-    run.offerings = [o for o in latest([*known, *found]) if o.offering_id in ids]
+    run.offerings = [
+        o for o in latest([*known, *found]) if o.offering_id in ids
+        and not (o.program_key in old and order(old[o.program_key]) > order(o))
+    ]
     if found and not run.offerings:
         run.outcome, run.summary = "no_change", "같은 프로그램의 더 새로운 공지를 이미 읽었습니다."
         return log.close()
     unread = not found and desk.blank  # 읽은 것이 없으면 활동이 아니라고 단정하지 않는다.
-    unsure = limited or unread or any(map(missing, run.offerings))
+    unsure = limited or unread or unclear or any(map(missing, run.offerings))
     run.outcome = "check_needed" if unsure else "ready" if found else "not_activity"
 
     pairs = [(old[o.program_key], o, compare_offerings(old[o.program_key], o)) for o in run.offerings if o.program_key in old]
     fresh = [o for o in run.offerings if o.program_key not in old]
-    _tell(people, pairs, fresh, services, now, log)
+    _tell(people, pairs, fresh, services, now, log, [*{**old, **{o.program_key: o for o in run.offerings}}.values()])
     run.summary = _summary(run, limited, unread)
+    if unclear:
+        _ask_which(people, desk, unclear, services, log)
+        what = "취소" if desk.extraction.cancelled else "조기 마감"
+        asked = f"{what} 공지가 어느 활동을 말하는지 확인해야 합니다: {', '.join(o.name for o in unclear)}."
+        run.summary = f"{run.summary} {asked}" if found else asked
     return log.close()
+
+
+def _ask_which(people: People, desk: Desk, unclear: list[Offering], services: Services, log: _Log) -> None:
+    """취소나 조기 마감이 어느 활동인지 모르면 할 일을 지우지 않고, 고른 학생에게 확인을 부탁한다."""
+    cancelled = bool(desk.extraction.cancelled)
+    for student, _ in people:
+        mine = by_program(services.list_tasks(student.student_id))
+        # 조기 마감은 이미 신청한 학생과 상관이 없다.
+        names = [o.name for o in unclear if o.program_key in mine and (cancelled or not applied(mine[o.program_key]))]
+        if names:
+            more = f" 외 {len(names) - 1}개" if len(names) > 1 else ""
+            log.notify(services, Notification(
+                notify_key=f"{student.student_id}:{desk.notice.notice_id}:unclear", student_id=student.student_id,
+                level="now" if cancelled else "digest", url=desk.notice.url,
+                title=f"{'취소' if cancelled else '마감'}됐는지 확인 필요: {names[0]}{more}",
+                body=f"'{desk.notice.title}' 공지가 올라왔는데 고른 활동을 말하는지 분명하지 않습니다. 할 일과 일정은 그대로 두었습니다.",
+            ), "어느 활동을 말하는 공지인지 분명하지 않습니다.")
 
 
 def on_change(
@@ -103,39 +131,61 @@ def on_change(
     now: datetime,
     load: Loader | None = None,
     model: NoticeModel | None = None,
+    known: Sequence[Offering] = (),
 ) -> AgentRun:
     """이미 읽은 공지가 고쳐졌을 때. before는 그 공지에서 전에 뽑아 저장한 활동이다.
 
     무엇이 바뀌었는지 모르므로 골라 읽지 않고 모든 자료를 다시 읽는다.
+    known에 저장한 활동을 모두 넣으면 새로 생긴 차수가 고른 활동과 겹치는지도 본다.
     """
     log = _Log("notice.changed", notice.notice_id, now, model)
     run, result = log.run, None
 
-    def read():
+    def again():
         nonlocal result
-        result = extract(notice, load, model)
+        result = read(notice, load, model)
         text = f"활동 {len(result.offerings)}개"
         return text, {}, "바뀐 공지를 다시 읽습니다.", text, True
 
-    log.step("extract_notice", "code", read)
+    log.step("extract_notice", "code", again)
     run.problems = result.problems
     pairs, fresh, lost = _pair(before, result, notice)
-    run.offerings = [after for _, after, _ in pairs] + fresh
-    _tell(people, pairs, fresh, services, now, log)
+    # 추출이 놓쳤을 수 있으므로 취소로 단정하지 않고 전에 읽은 활동을 그대로 둔다.
+    run.offerings = [after for _, after, _ in pairs] + fresh + lost
+    others = [o for o in known if o.notice_id != notice.notice_id]
+    _tell(people, pairs, fresh, services, now, log, latest([*others, *run.offerings]))
+    _tell_lost(people, lost, services, now, log)
     if not run.changes and not fresh:
         run.outcome, run.summary = "no_change", "신청 정보에 바뀐 것이 없습니다."
     else:
         run.outcome = "check_needed" if any(map(missing, run.offerings)) else "ready"
         run.summary = _summary(run, False, False)
     if lost:
-        # 추출이 놓쳤을 수 있으므로 취소로 단정하거나 할 일을 지우지 않는다.
         run.outcome = "check_needed"
-        run.summary += f" 바뀐 공지에서 찾지 못한 활동: {', '.join(lost)}."
+        run.summary += f" 바뀐 공지에서 찾지 못한 활동: {', '.join(o.name for o in lost)}."
     return log.close()
 
 
-def _pair(before: Sequence[Offering], result: Extraction, notice: Notice) -> tuple[list[Pair], list[Offering], list[str]]:
-    """같은 활동끼리 짝짓는다. 제목이 바뀌어도 할 일과 이어지도록 이전 program_key를 쓴다."""
+_LOST = "바뀐 공지에서 이 활동을 찾지 못했습니다. 없어졌는지 공지에서 확인해 주세요."
+
+
+def _tell_lost(people: People, lost: list[Offering], services: Services, now: datetime, log: _Log) -> None:
+    for student, _ in people if lost else ():
+        mine = by_program(services.list_tasks(student.student_id))
+        for offering in lost:
+            end = activity_end(offering)
+            if offering.program_key in mine and not (end and end < now):
+                log.notify(services, Notification(
+                    notify_key=f"{student.student_id}:{offering.program_key}:lost", student_id=student.student_id, level="now",
+                    title=f"공지에서 찾을 수 없음: {offering.name}", body=f"{_LOST} 할 일과 일정은 그대로 두었습니다.", url=offering.source_url,
+                ), "고른 활동이 바뀐 공지에 없습니다.")
+
+
+def _pair(before: Sequence[Offering], result: Extraction, notice: Notice) -> tuple[list[Pair], list[Offering], list[Offering]]:
+    """같은 활동끼리 짝짓는다. (짝, 새 활동, 찾지 못한 이전 활동)
+
+    제목이 바뀌거나 표에 줄이 늘어도 할 일과 이어지도록 이전 program_key와 offering_id를 쓴다.
+    """
     left, pairs, fresh = list(before), [], []
     for after in result.offerings:
         old = next((o for o in left if o.program_key == after.program_key), None)
@@ -146,20 +196,31 @@ def _pair(before: Sequence[Offering], result: Extraction, notice: Notice) -> tup
             fresh.append(after)
             continue
         left.remove(old)
-        after.program_key = old.program_key
+        after = after.model_copy(update={"program_key": old.program_key, "offering_id": old.offering_id, **history(old, after)})
         pairs.append((old, after, compare_offerings(old, after)))
-    if result.cancelled and not result.offerings:
-        gone = [(old, _cancelled(old, notice)) for old in left]
-        return [(old, after, compare_offerings(old, after)) for old, after in gone], [], []
-    return pairs, fresh, [o.name for o in left]
+    if (result.cancelled or result.ended) and not result.offerings:
+        gone = named(notice, left)[0] or left  # '2차 취소'처럼 적었으면 그 차수만 닫는다.
+        stopped = [(old, _stopped(old, notice, result)) for old in gone]
+        pairs = [(old, after, compare_offerings(old, after)) for old, after in stopped]
+        left = [o for o in left if o not in gone]
+    used, numbers = {o.offering_id for o in before}, count(1)
+    free = (number for n in numbers if (number := f"{notice.notice_id}-{n}") not in used)
+    fresh = [o.model_copy(update={"offering_id": number}) for o, number in zip(fresh, free)]
+    lost = [o.model_copy(update={"to_confirm": list(dict.fromkeys([*o.to_confirm, _LOST]))}) for o in left]
+    return pairs, fresh, lost
 
 
-def _cancelled(offering: Offering, notice: Notice) -> Offering:
-    return offering.model_copy(update={"cancelled": True, "source_url": notice.url})
+def _stopped(offering: Offering, notice: Notice, result: Extraction) -> Offering:
+    return offering.model_copy(update={"cancelled" if result.cancelled else "closed": True, "source_url": notice.url})
 
 
-def on_select(student: Student, snapshot: JumpSnapshot, offering: Offering, services: Services, now: datetime) -> AgentRun:
-    """학생이 활동을 고르면 할 일과 캘린더 일정을 만든다. 신청은 학생이 한다."""
+def on_select(
+    student: Student, snapshot: JumpSnapshot, offering: Offering, services: Services, now: datetime, known: Sequence[Offering] = ()
+) -> AgentRun:
+    """학생이 활동을 고르면 할 일과 캘린더 일정을 만든다. 신청은 학생이 한다.
+
+    known에 저장한 활동을 넣으면 이미 고른 활동과 시간이 겹치는지도 알려준다.
+    """
     log = _Log("task.selected", offering.offering_id, now)
     run = log.run
 
@@ -179,9 +240,16 @@ def on_select(student: Student, snapshot: JumpSnapshot, offering: Offering, serv
         run.event_keys = keys
         text = f"일정 {len(keys)}개"
         log.step("upsert_calendar_event", "code", lambda: (text, {}, "신청 마감과 활동 시간을 등록합니다.", text, True))
-    run.outcome = "check_needed" if missing(offering) else "ready"
-    run.summary = f"{offering.name}의 할 일 {len(run.task_keys)}개와 일정 {len(run.event_keys)}개를 저장했습니다."
+    clashes = overlaps(offering, _chosen(student, services, latest(list(known))), now)
+    run.outcome = "check_needed" if missing(offering) or clashes else "ready"
+    run.summary = " ".join([f"{offering.name}의 할 일 {len(run.task_keys)}개와 일정 {len(run.event_keys)}개를 저장했습니다.", *clashes])
     return log.close()
+
+
+def _chosen(student: Student, services: Services, current: Sequence[Offering]) -> list[Offering]:
+    """current는 latest를 거친 활동이다."""
+    mine = by_program(services.list_tasks(student.student_id))
+    return [o for o in current if o.program_key in mine and not o.cancelled]
 
 
 def on_sync(
@@ -195,52 +263,180 @@ def on_sync(
 ) -> tuple[Overview, AgentRun]:
     """JUMP 자료를 새로 받으면 요건과 할 일을 다시 계산하고, 승인·반려된 포인트를 알린다."""
     log = _Log("jump.synced", now.isoformat(), now)
-    log.run.outcome = "ready"
     result = overview(student, snapshot, offerings, services, now, previous, point_deadline)
-    rejected = [c for c in result.changes if c.kind == "rejected"]
+    records = {r.point_id: r for r in snapshot.points}
+    # 승인된 기록이 반려로 돌아간 것은 오래된 엑셀일 수 있어 result.warnings로만 알린다.
+    rejected = [c for c in result.changes if c.kind == "rejected" and c.before != "approved"]
     good = [c for c in result.changes if c.kind in ("approved", "reflected")]
     for change in rejected:
-        fix = next((t for t in result.actions.tasks if t.type in ("fix_reject", "ask_office") and change.label in t.title), None)
+        mark = rejection_id(records[change.point_id])
+        fix = next((t for t in result.actions.tasks if t.task_key.endswith(mark)), None)
         log.notify(services, Notification(
-            notify_key=f"{student.student_id}:{change.point_id}:rejected", student_id=student.student_id, level="now",
+            notify_key=f"{student.student_id}:{mark}:rejected", student_id=student.student_id, level="now",
             title=f"포인트 반려: {change.label}", body=f"{fix.title}. {fix.reason}" if fix else "JUMP에서 사유를 확인해 주세요.",
         ), "포인트가 반려됐습니다.")
     if good:
         lines = [f"{c.label} {'승인' if c.kind == 'approved' else '이수 반영'}" for c in good]
+        what = _digest(sorted((c.kind, c.point_id or c.label) for c in good))  # 이름이 같아도 다른 승인이면 알린다.
         log.notify(services, Notification(
-            notify_key=f"{student.student_id}:sync:{_digest(sorted(lines))}", student_id=student.student_id, level="digest",
+            notify_key=f"{student.student_id}:sync:{what}", student_id=student.student_id, level="digest",
             title=f"JUMP 반영 {len(good)}건", body=", ".join(lines),
         ), "승인되거나 이수에 반영됐습니다.")
-    log.run.summary = f"달라진 점 {len(result.changes)}건을 확인했습니다."
+    log.run.outcome = "check_needed" if result.warnings else "ready"
+    log.run.summary = " ".join([f"달라진 점 {len(result.changes)}건을 확인했습니다.", *result.warnings])
     return result, log.close()
 
 
 def check_deadlines(
-    people: People, offerings: Sequence[Offering], services: Services, now: datetime, lead: timedelta = URGENT
+    people: People, offerings: Sequence[Offering], services: Services, now: datetime, lead: timedelta = URGENT,
+    point_deadline: datetime | None = None,
 ) -> AgentRun:
-    """마감이 lead 안으로 다가온 일을 알린다. 몇 번을 불러도 마감 하나에 한 번만 알린다."""
+    """다가온 마감과 신청 시작, 활동이 끝난 뒤 할 일을 알린다. 몇 번을 불러도 같은 일은 한 번만 알린다.
+
+    point_deadline은 학기별 포인트 신청 마감이다.
+    """
     log = _Log("time.checked", now.isoformat(), now)
     log.run.outcome = "ready"
     current = sorted(latest(list(offerings)), key=lambda o: o.notice_id)
     for student, snapshot in people:
-        due = [
-            t for t in services.list_tasks(student.student_id)
-            if t.status == "todo" and t.type not in ("attend", "check_point") and t.due_at and now < t.due_at <= now + lead
-        ]
-        owner = lambda t: t.program_key or t.task_key
-        for key, group in groupby(sorted(due, key=owner), key=owner):
-            tasks = sorted(group, key=lambda t: (t.due_at, t.priority))
-            log.notify(services, Notification(
-                notify_key=f"{student.student_id}:{key}:due:{tasks[0].due_at:%Y%m%d%H%M}", student_id=student.student_id,
-                level="now", title=f"마감 임박: {tasks[0].title}", url=tasks[0].source_url,
-                body=" ".join(f"{t.title} · {say_when(t.due_at)}까지." for t in tasks),
-            ), "고른 활동의 마감이 가깝습니다.")
+        tasks = services.list_tasks(student.student_id)
+        follow = following(tasks, current, snapshot, now)
+        blocked = _check_chosen(student, follow, by_program(tasks), services, now, log)
+        _due(student, follow, tasks, blocked, services, now, lead, log)
+        _afterwards(student, snapshot, follow, tasks, services, now, point_deadline, log)
         for _, group in groupby(current, key=lambda o: o.notice_id):
             group = list(group)
-            closing = [o for o in group if o.apply_close_at.confirmed and now < o.apply_close_at.value <= now + lead]
-            _recommend(student, snapshot, closing, group, services, now, log)
-    log.run.summary = f"마감이 가까운 활동을 {len(log.run.notified)}번 알렸습니다."
+            closing = [o for o in group if _within(o.apply_close_at, now, lead)]
+            opening = [o for o in group if o.first_come and _within(o.apply_open_at, now, lead) and o not in closing]
+            for found in (closing, opening):
+                _recommend(student, snapshot, found, group, services, now, log, known=current, lead=lead)
+    log.run.summary = f"알림 {len(log.run.notified)}건을 보냈습니다."
     return log.close()
+
+
+def _within(moment, now: datetime, lead: timedelta) -> bool:
+    return moment.confirmed and now < moment.value <= now + lead
+
+
+def _check_chosen(student: Student, follow: Following, mine: dict[str, list[Task]], services: Services, now: datetime, log: _Log) -> set[str]:
+    """고른 활동에 참여할 수 있는지 다시 본다. 고른 뒤에 어려워진 활동의 program_key를 돌려준다."""
+    blocked = set()
+    for offering in follow.unsure:
+        log.notify(services, Notification(
+            notify_key=f"{student.student_id}:{offering.program_key}:confirm_apply", student_id=student.student_id, level="digest",
+            title=f"신청했는지 확인: {offering.name}", body=ask_applied(offering), url=offering.source_url,
+        ), "신청 마감이 지났는데 신청했는지 알 수 없습니다.")
+    for offering in follow.chosen:
+        end = activity_end(offering)
+        if offering in follow.unsure or end and end < now:
+            continue
+        if new := _new_blockers(student, offering, mine[offering.program_key], now, offering in follow.joined):
+            blocked.add(offering.program_key)
+            log.notify(services, Notification(
+                notify_key=_blocked_key(student, offering, new), student_id=student.student_id, level="now",
+                title=f"참여할 수 있는지 확인: {offering.name}", url=offering.source_url,
+                body=f"{' '.join(new.values())} 고를 때와 달라졌습니다. 계속 참여할지 확인해 주세요.",
+            ), "고른 뒤에 참여하기 어려운 사정이 생겼습니다.")
+    return blocked
+
+
+def _new_blockers(student: Student, offering: Offering, mine: list[Task], now: datetime, applied: bool) -> dict[str, str]:
+    """고를 때 이미 있던 문제는 신청 할 일의 reason에 적혀 있으므로 뺀다."""
+    said = " ".join(t.reason for t in mine if t.type == "apply")
+    return {k: line for k, line in blockers(student, offering, now, applied).items() if line.split(":")[0] not in said}
+
+
+def _blocked_key(student: Student, offering: Offering, new: dict[str, str]) -> str:
+    return f"{student.student_id}:{offering.program_key}:blocked:{'+'.join(new)}"
+
+
+def _due(
+    student: Student, follow: Following, tasks: list[Task], blocked: set[str], services: Services, now: datetime, lead: timedelta, log: _Log
+) -> None:
+    """고른 활동의 마감과 선착순 신청 시작."""
+    mine = by_program(tasks)
+    joined = {o.program_key for o in follow.joined}
+    over = {o.program_key for o in follow.unsure}
+    first_come = {o.program_key for o in follow.chosen if o.first_come}
+
+    def relevant(task: Task) -> bool:
+        if task.status != "todo" or task.type in ("attend", "check_point") or task.program_key in blocked:
+            return False
+        if task.type in ("apply", "prepare_doc"):  # 신청을 마쳤으면 신청 서류도 낸 것이다.
+            return task.program_key in mine and task.program_key not in joined | over
+        return task.type not in ("submit_doc", "request_point") or task.program_key in joined
+
+    left = [t for t in tasks if relevant(t)]
+    owner = lambda t: t.program_key or t.task_key
+    due = sorted((t for t in left if t.due_at and now < t.due_at <= now + lead), key=owner)
+    for key, group in groupby(due, key=owner):
+        group = sorted(group, key=lambda t: (t.due_at, t.priority))
+        log.notify(services, Notification(
+            notify_key=_due_key(student, key, "due", group[0].due_at), student_id=student.student_id,
+            level="now", title=f"마감 임박: {group[0].title}", url=group[0].source_url, body=" ".join(_until(t, now) for t in group),
+        ), "고른 활동의 마감이 가깝습니다.")
+    for task in left:
+        if task.type != "apply" or task in due or task.program_key not in first_come:
+            continue
+        if task.open_at and now < task.open_at <= now + lead:
+            log.notify(services, Notification(
+                notify_key=_due_key(student, task.program_key, "opens", task.open_at), student_id=student.student_id, level="now",
+                title=f"신청 시작: {task.title}", body=f"선착순입니다. {say_when(task.open_at)}부터 신청할 수 있습니다.", url=task.source_url,
+            ), "고른 활동의 선착순 신청이 곧 시작됩니다.")
+
+
+def _due_key(student: Student, key: str, kind: str, moment: datetime) -> str:
+    return f"{student.student_id}:{key}:{kind}:{moment:%Y%m%d%H%M}"
+
+
+def _until(task: Task, now: datetime) -> str:
+    opens = f"{say_when(task.open_at)}부터 " if task.type == "apply" and task.open_at and task.open_at > now else ""
+    return f"{task.title} · {opens}{say_deadline(task.due_at)}까지."
+
+
+_UPLOAD_EVERY = 30  # 일
+
+
+def _afterwards(
+    student: Student, snapshot: JumpSnapshot, follow: Following, tasks: list[Task], services: Services, now: datetime,
+    point_deadline: datetime | None, log: _Log,
+) -> None:
+    """활동이 끝난 뒤의 서류, 포인트 신청, 엑셀 올리기."""
+    mine, stale = by_program(tasks), []
+    todo = [t for t in tasks if t.status == "todo"]
+
+    def tell(key: str, title: str, body: str, why: str, level: str = "digest", url: str = "", covers: Sequence[str] = ()) -> None:
+        log.notify(services, Notification(
+            notify_key=f"{student.student_id}:{key}", student_id=student.student_id, level=level, title=title, body=body, url=url, covers=list(covers),
+        ), why)
+
+    for offering in follow.joined:
+        end, record = activity_end(offering), follow.links.get(offering.program_key)
+        own = mine.get(offering.program_key)
+        if not own or end is None or end > now:
+            continue
+        left = [t for t in own if t.status == "todo" and (t.type == "submit_doc" or t.type == "request_point" and record is None)]
+        if left and now <= end + timedelta(days=REVIEW_DAYS):
+            tell(f"{offering.program_key}:after", f"활동이 끝났습니다: {offering.name}", " ".join(f"{t.title}. {t.reason}" for t in left),
+                 "활동이 끝나 학생이 할 일이 남았습니다.", url=offering.source_url)
+        waiting = record is None and not checked(own) or record is not None and record.status == "submitted"
+        if waiting and unseen(offering, snapshot, now):
+            stale.append(offering)
+    # 최근 한 달 안에 2주를 넘긴 활동이 있을 때만, 한 달에 한 번까지 청한다.
+    if any((now.date() - activity_end(o).date()).days < REVIEW_DAYS + _UPLOAD_EVERY for o in stale):
+        keys = [f"upload:{now + timedelta(days=n):%Y%m%d}" for n in range(_UPLOAD_EVERY)]
+        tell(keys[0], "JUMP 엑셀을 새로 올려 주세요", why_upload(stale), "포인트가 들어왔는지 확인할 자료가 없습니다.",
+             covers=[f"{student.student_id}:{key}" for key in keys[1:]])
+
+    if point_deadline and now < point_deadline <= now + timedelta(days=URGENT_DAYS):
+        joined = {o.program_key for o in follow.joined}
+        left = [
+            t for t in todo if t.type in ("request_point", "fix_reject", "ask_office")
+            and (t.program_key is None or t.program_key in joined) and (t.open_at is None or t.open_at <= point_deadline)
+        ]
+        if left:
+            tell(f"point_deadline:{point_deadline:%Y%m%d%H%M}", f"포인트 신청 마감: {say_deadline(point_deadline)}",
+                 f"아직 남은 일: {', '.join(t.title for t in left)}.", "학기 포인트 신청 마감이 가깝습니다.", level="now")
 
 
 def _investigate(desk: Desk, log: _Log, model: NoticeModel | None) -> bool:
@@ -274,31 +470,40 @@ def _investigate(desk: Desk, log: _Log, model: NoticeModel | None) -> bool:
 # --- 알리기와 고치기 ------------------------------------------------------------
 
 
-def _tell(people: People, pairs: list[Pair], fresh: list[Offering], services: Services, now: datetime, log: _Log) -> None:
+def _tell(
+    people: People, pairs: list[Pair], fresh: list[Offering], services: Services, now: datetime, log: _Log, known: Sequence[Offering] = ()
+) -> None:
     changed = [p for p in pairs if p[2].fields]
     log.run.changes = [change for _, _, change in changed]
     if pairs:
         text = " / ".join(f"{c.name}: {' '.join(f.text for f in c.fields)}" for _, _, c in changed) or "달라진 값 없음"
         log.step("compare_offering", "code", lambda: (text, {}, "전에 읽은 내용과 비교합니다.", text, True))
     for student, snapshot in people:
-        _recommend(student, snapshot, fresh, fresh, services, now, log)
+        _recommend(student, snapshot, fresh, fresh, services, now, log, known=known)
         if changed:
-            _follow(student, snapshot, changed, services, now, log)
+            _follow(student, snapshot, changed, services, now, log, known)
 
 
-def _follow(student: Student, snapshot: JumpSnapshot, pairs: list[Pair], services: Services, now: datetime, log: _Log) -> None:
+def _follow(
+    student: Student, snapshot: JumpSnapshot, pairs: list[Pair], services: Services, now: datetime, log: _Log, known: Sequence[Offering]
+) -> None:
     """바뀐 활동을 고른 학생은 할 일과 일정을 고치고, 나머지는 필요한 경우만 알린다."""
     status = requirement_status(student, snapshot)
-    tasks = services.list_tasks(student.student_id)
-    told, reopened = [], []
+    tasks, chosen = services.list_tasks(student.student_id), _chosen(student, services, known)
+    told, reopened, covers = [], [], []
     for before, after, change in pairs:
         was, now_is = (judge(student, snapshot, status, o, now) for o in (before, after))
         mine = [t for t in tasks if t.program_key == after.program_key]
         if any(t.status != "cancelled" for t in mine):
+            if moved(before, after):
+                _ask_round(student, before, after, services, log)
+                continue
             applied = any(t.type == "apply" and t.status == "done" for t in mine)
             _update(student, before, after, now_is, mine, services, now, log)
             found = for_chosen(change, after, was, now_is, applied, now)
-        elif mine:  # 학생이 취소한 활동은 다시 권하지 않는다.
+            if new := _new_blockers(student, after, mine, now, applied):  # 여기서 알리므로 check_deadlines가 또 알리지 않는다.
+                covers.append(_blocked_key(student, after, new))
+        elif mine or sibling(after, chosen):  # 학생이 취소한 활동이나 고른 활동의 다른 차수는 권하지 않는다.
             continue
         else:
             found = for_recommended(change, was, now_is)
@@ -313,27 +518,40 @@ def _follow(student: Student, snapshot: JumpSnapshot, pairs: list[Pair], service
         what = _digest(sorted((c.program_key, f.kind, f.after) for _, c, _ in told for f in c.fields))
         log.notify(services, Notification(
             notify_key=f"{student.student_id}:{min(o.program_key for o, _, _ in told)}:change:{what}", student_id=student.student_id,
-            level="now" if any(f.level == "now" for _, _, f in told) else "digest", url=first.source_url,
+            level="now" if any(f.level == "now" for _, _, f in told) else "digest", url=first.source_url, covers=covers,
             title=f"{'활동 취소' if gone else '공지 변경'}: {first.name}" + (f" 외 {len(told) - 1}개" if many else ""),
             body=" ".join((f"[{o.name}] " if many else "") + " ".join(f.lines) for o, _, f in told),
         ), "관련 있는 학생에게 바뀐 내용을 알립니다.")
     if reopened:
         what = _digest(sorted((o.program_key, str(o.apply_close_at.value)) for o in reopened))
-        _recommend(student, snapshot, reopened, reopened, services, now, log, tail=f"reopened:{what}")
+        _recommend(student, snapshot, reopened, reopened, services, now, log, tail=f"reopened:{what}", known=known)
+
+
+def _ask_round(student: Student, before: Offering, after: Offering, services: Services, log: _Log) -> None:
+    """날짜가 바뀐 것인지 새로 모집하는 회차인지 모르면 저장한 일정을 옮기지 않는다."""
+    log.run.outcome = "check_needed"
+    log.notify(services, Notification(
+        notify_key=f"{student.student_id}:{after.program_key}:moved:{after.notice_id}", student_id=student.student_id, level="now",
+        title=f"확인 필요: {after.name} 날짜", url=after.source_url,
+        body=f"고른 활동은 {say_sessions(before.sessions)}인데 새 공지에는 {say_sessions(after.sessions)}로 적혀 있습니다. "
+        "날짜가 바뀐 것인지 새로 모집하는 회차인지 확인해 주세요. 할 일과 일정은 그대로 두었습니다.",
+    ), "날짜가 바뀐 것인지 새 회차인지 알 수 없습니다.")
 
 
 def _update(student, before: Offering, after: Offering, result: MatchResult, mine: list[Task], services, now, log: _Log) -> None:
     run = log.run
 
     def tasks():
+        applied = any(t.type == "apply" and t.status != "todo" for t in mine)
         if after.cancelled:
-            keys = cancel_tasks(services, mine, "학교에서 활동을 취소했습니다.")
+            why = "학교에서 활동을 취소했습니다."
+            keys = cancel_tasks(services, mine, why)
             for number in range(len(before.sessions)):
                 services.delete_calendar_event(_event_key(student, after, "session", number + 1))
             services.delete_calendar_event(_event_key(student, after, "deadline"))
             run.task_keys += keys
             text = f"할 일 {len(keys)}개를 닫고 일정을 지움"
-            return text, {"student": student.student_id}, "활동이 취소됐습니다.", text, True
+            return text, {"student": student.student_id}, why, text, True
         have, added = {t.task_key for t in mine}, new_documents(before, after)
         path = [
             t for t in path_tasks(student, after, result, now)
@@ -345,7 +563,6 @@ def _update(student, before: Offering, after: Offering, result: MatchResult, min
         old, new = ({t.task_key: seen(t) for t in ts} for ts in (mine, services.list_tasks(student.student_id)))
         keys = changed["created"] + [k for k in changed["updated"] if old[k] != new[k]]
         run.task_keys += keys
-        applied = any(t.type == "apply" and t.status != "todo" for t in mine)
         joins = any(t.type == "attend" and t.status == "todo" for t in mine)
         events = _calendar(student, after, services, len(before.sessions), deadline=not applied, sessions=joins)
         run.event_keys += events
@@ -381,28 +598,35 @@ def _calendar(student, offering: Offering, services, before: int = 0, deadline: 
 
 
 def _recommend(
-    student, snapshot, offerings: list[Offering], group: list[Offering], services: Services, now, log: _Log, tail: str = "recommend"
+    student, snapshot, offerings: list[Offering], group: list[Offering], services: Services, now, log: _Log, tail: str = "recommend",
+    known: Sequence[Offering] = (), lead: timedelta = URGENT,
 ) -> None:
-    """추천 활동을 공지 하나에 알림 한 번으로 묶어 보낸다. 이미 고르거나 취소한 활동은 알리지 않는다."""
+    """추천 활동을 공지 하나에 알림 한 번으로 묶어 보낸다. 이미 고르거나 취소한 활동은 알리지 않는다.
+
+    known(latest를 거친 활동) 가운데 학생이 고른 활동과 시간이 겹치거나 같은 교육의 다른 차수를 골랐으면 추천하지 않는다.
+    """
     if not offerings:
         return
     status = requirement_status(student, snapshot)
-    chosen = {t.program_key for t in services.list_tasks(student.student_id)}
+    touched = {t.program_key for t in services.list_tasks(student.student_id)}
+    chosen = _chosen(student, services, known)
     results = [
-        (o, m) for o in offerings if o.program_key not in chosen
-        for m in [judge(student, snapshot, status, o, now)] if m.verdict == "RECOMMEND"
+        (o, m) for o in offerings if o.program_key not in touched and _LOST not in o.to_confirm and not sibling(o, chosen)
+        for m in [judge(student, snapshot, status, o, now, chosen)] if m.verdict == "RECOMMEND"
     ]
     if not results:
         return
     # 공지에 든 활동 전체로 정한다. 재공지되거나 일부가 마감돼도 같은 값이라 다시 알리지 않는다.
     key = min(o.program_key for o in group)
-    log.notify(services, _notification(student, results, key, tail, now), "추천 대상 학생입니다.")
+    log.notify(services, _notification(student, status, results, key, tail, now, lead), "추천 대상 학생입니다.")
 
 
 _KIND = {"required": "필수", "elective": "선택", "total": "총점"}
 
 
-def _notification(student: Student, results: list[tuple[Offering, MatchResult]], key: str, tail: str, now: datetime) -> Notification:
+def _notification(
+    student: Student, status: RequirementStatus, results: list[tuple[Offering, MatchResult]], key: str, tail: str, now: datetime, lead: timedelta
+) -> Notification:
     offering, first = min(results, key=lambda x: x[1].apply_close_at or datetime.max)
     more = f" 외 {len(results) - 1}개" if len(results) > 1 else ""
     closes, fill = first.apply_close_at, first.fills
@@ -411,16 +635,30 @@ def _notification(student: Student, results: list[tuple[Offering, MatchResult]],
     if opens:
         lines.append(f"신청 시작: {say_when(opens)}")
     if closes:
-        lines.append(f"신청 마감: {say_when(closes)}")
-    closing = closes and closes - now <= URGENT
+        lines.append(f"신청 마감: {say_deadline(closes)}")
+    closing = [(o, m) for o, m in results if m.apply_close_at and m.apply_close_at - now <= lead]
     # 선착순은 마감일보다 신청이 열리는 때가 중요하다.
-    soon = closing or offering.first_come and (opens or now) - now <= URGENT
-    if closing:  # check_deadlines와 같은 값이라 마감 알림이 겹치지 않는다.
+    opening = offering.first_come and (opens - now <= lead if opens else not closing)
+    # on_notice와 check_deadlines가 같은 값을 써서 마감과 신청 시작 알림이 겹치지 않는다.
+    if closing:
         tail = f"closing:{closes:%Y%m%d%H%M}"
+    elif opens and opening:
+        tail = f"opening:{opens:%Y%m%d%H%M}"
+    # 총점만 늘리는 활동은 많아서 마감이 가깝다고 바로 알리지 않는다.
+    urgent = any(m.fills is None or m.fills.kind != "total" or _only_total(status) for _, m in closing)
+    level = "now" if urgent or opening else "digest"
+    covers = []
+    if level == "now":  # 이 알림을 보고 바로 고른 학생에게 같은 날짜를 또 알리지 않는다.
+        covers = [_due_key(student, o.program_key, "due", closes) for o, m in closing if m.apply_close_at == closes]
+        covers += [_due_key(student, o.program_key, "opens", opens) for o, m in results if opens and m.apply_open_at == opens]
     return Notification(
-        notify_key=f"{student.student_id}:{key}:{tail}", student_id=student.student_id, level="now" if soon else "digest",
+        notify_key=f"{student.student_id}:{key}:{tail}", covers=covers, student_id=student.student_id, level=level,
         title=f"추천 활동: {offering.name}{more}", body=" ".join([*lines, *first.warnings]), url=offering.source_url,
     )
+
+
+def _only_total(status: RequirementStatus) -> bool:
+    return status.elective.need <= 0 and all(i.status in ("done", "waiting") for i in status.items)
 
 
 def _summary(run: AgentRun, limited: bool, unread: bool) -> str:
