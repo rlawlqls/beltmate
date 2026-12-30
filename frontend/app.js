@@ -2,7 +2,7 @@
 "use strict";
 
 const PATHS = {
-  home: "M4 11l8-7 8 7v9h-5v-6H9v6H4z", chat: "M4 5h16v11H11l-5 4v-4H4z", belt: "M3 9h18v4H3zM9.5 7h5v8h-5zM10 15l-3 5M14 15l3 5",
+  home: "M4 11l8-7 8 7v9h-5v-6H9v6H4z", chat: "M4 5h16v11H11l-5 4v-4H4z", belt: "M7 3.5h10v6a5 5 0 01-10 0zM7 5.5H3.5v1.5a4 4 0 004 4M17 5.5h3.5v1.5a4 4 0 01-4 4M12 14.5v3M7.5 17.5h9v3.5h-9z",
   cal: "M4 6h16v14H4zM4 10.5h16M8 3.5v4M16 3.5v4", acts: "M5 6.5h14M5 12h14M5 17.5h9", check: "M5 12.5l4.5 4.5L19 7.5", right: "M9 5.5l6.5 6.5L9 18.5",
   left: "M15 5.5L8.5 12l6.5 6.5", down: "M5.5 9l6.5 6.5L18.5 9", up: "M12 19V5M6 11l6-6 6 6", x: "M7 7l10 10M17 7L7 17", out: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
   user: "M12 12.5a4 4 0 100-8 4 4 0 000 8zM4.5 20c1-4 4-5.5 7.500-5.500s6.500 1.500 7.500 5.500", bell: "M6 17V11a6 6 0 0112 0v6l1.500 1.500h-15zM10 21h4", ask: "M12 8v5M12 16.500v.01M12 3.500a8.500 8.500 0 100 17 8.500 8.500 0 000-17z",
@@ -55,11 +55,14 @@ function take(reply, quiet = false) {
 }
 
 let timer;
+const bar = $("toast");
+const place = () => (document.querySelector("dialog[open]") || document.body).append(bar); // 창이 떠 있으면 창 안에 넣어야 가려지지 않고 누를 수 있다.
 function toast(text, undo) {
+  place();
   $("toast").innerHTML = `<span>${esc(text)}</span>${undo ? `<button data-do="undo" data-value="${esc(undo.value)}">${esc(undo.label)}</button>` : ""}`;
   $("toast").classList.add("on");
   clearTimeout(timer);
-  timer = setTimeout(() => $("toast").classList.remove("on"), undo ? 8000 : 5000);
+  timer = setTimeout(() => $("toast").classList.remove("on"), Math.max(undo ? 8000 : 5000, text.length * 90));
 }
 
 // --- 틀 -----------------------------------------------------------------------
@@ -85,7 +88,7 @@ function route() {
 function draw() {
   if (!st) return;
   const s = st.screen;
-  const item = ([v, label], size) => `<a href="#${v}" ${ui.view === v ? 'aria-current="page"' : ""}>${icon(v, size)}${label}${size === 21 && v === "acts" && s.cards.length ? `<em>${s.cards.length}</em>` : ""}</a>`;
+  const item = ([v, label], size) => `<a href="#${v}" ${ui.view === v || size === 25 && v === "home" && ui.view === "acts" ? 'aria-current="page"' : ""}>${icon(v, size)}${label}${size === 21 && v === "acts" && s.cards.length ? `<em>${s.cards.length}</em>` : ""}</a>`;
   $("side").innerHTML = `<div class="logo">BELT Mate</div>${MENU.map((m) => item(m, 21)).join("")}
     <button class="who" data-do="me"><span>${icon("user", 18)}</span><span class="grow"><p class="b">${st.mine ? "내 정보" : "가상 학생"}</p><p class="m sm">${me(s)}</p></span></button>`;
   $("tabs").innerHTML = MENU.filter(([v]) => v !== "acts").map((m) => item(m, 25)).join("");
@@ -123,7 +126,7 @@ function bars(row, [from, to]) {
 
 function dates(c, legend = false) {
   const at = chosen(c);
-  if (c.rows.length < 2) return c.rows[0]?.when ? `<p class="m" style="margin-top:8px">${esc(c.rows[0].when)} ${esc(c.rows[0].clock)}${c.rows[0].short ? `, ${esc(c.rows[0].short)}` : ""}</p>` : "";
+  if (c.rows.length < 2) return c.rows[0]?.when ? `<p class="m" style="margin-top:8px">${esc([`${c.rows[0].when} ${c.rows[0].clock}`.trim(), c.rows[0].short].filter(Boolean).join(", "))}</p>` : "";
   const drawn = c.rows.every((r) => r.mine);
   const named = !drawn || c.rows.some((r) => r.label.length > 5);
   const rows = c.rows.map((r, n) => `<button class="dr ${named ? "named" : ""} ${drawn ? "bars" : ""}" role="radio" aria-checked="${n === at}" ${r.button ? "" : "disabled"} data-do="pick" data-notice="${esc(c.notice_id)}" data-row="${n}">
@@ -150,6 +153,8 @@ function buttons(c, size = "") {
 const until = (c) => (c.opens_text ? `신청 ${esc(c.opens_text)}부터 ${c.due_text ? `${esc(c.due_text)}까지` : ""}` : c.due_text ? `신청 마감 ${esc(c.due_text)}` : "마감은 공지에서 확인");
 const notes = (c) => (c.notes.length ? `<ul class="notes">${c.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "");
 
+const plain = (s) => (s.plain_count ? `<p class="m sm" style="margin-top:10px">신청할 활동이 없는 안내 공지 ${s.plain_count}개는 뺐어요.</p>` : "");
+
 const hero = (c) => `<article class="card hero"><div class="hero-top">${tag(c)}<h2>${esc(c.name)}</h2><span class="m">${until(c)}</span></div>
   <p class="line">${esc(c.line)}</p>${dates(c)}${notes(c)}
   <div class="acts">${buttons(c)}<a class="lk" href="#acts/${esc(c.notice_id)}">이유 보기</a></div></article>`;
@@ -157,7 +162,7 @@ const hero = (c) => `<article class="card hero"><div class="hero-top">${tag(c)}<
 const line = (c) => `<li class="li"><div class="grow"><p class="row gap" style="flex-wrap:wrap">${tag(c)}<a class="b" href="#acts/${esc(c.notice_id)}">${esc(c.name)}</a></p><p class="m sm" style="margin-top:3px">${esc(c.hint)}</p></div>${c.dismissed ? buttons(c, "s") : icon("right", 18)}</li>`;
 
 function going(rows) {
-  const list = rows.map((g) => `<li class="li" style="flex-wrap:wrap"><div class="grow" style="min-width:200px"><p class="b">${esc(g.name)}</p><p class="sm ${g.ask ? "" : "m"}">${esc(g.text)}</p></div>
+  const list = rows.map((g) => `<li class="li" style="flex-wrap:wrap"><div class="grow" style="min-width:200px"><p class="b">${esc(g.name)}</p><p class="sm ${g.ask ? "" : "m"}">${esc(g.text)}</p>${g.note ? `<p class="sm b" style="color:var(--r)">${esc(g.note)}</p>` : ""}</div>
     <div class="row gap" style="flex-wrap:wrap">${g.buttons.map((b, n) => `<button class="btn s ${n ? "q" : "t"}" data-do="act" data-action="${esc(b.action)}" data-id="${esc(b.offering_id)}">${esc(b.label)}</button>`).join("")}${link(g.source_url, "공지")}</div></li>`);
   return `<ul>${list.join("")}</ul>`;
 }
@@ -169,15 +174,15 @@ function home() {
   const mine = s.going.length ? `<section class="card"><h2>고른 활동</h2>${going(s.going)}</section>` : "";
   return `<div class="home"><div class="center">
     <header class="top">${avatar()}<div class="grow"><p class="m">${today()}</p><h1>${esc(s.headline)}</h1></div><button class="phone x" data-do="me" aria-label="내 정보">${icon("user", 23)}</button></header>
-    <div class="indent">${s.data_origin === "manual" ? `<section class="card row sp" style="gap:16px;flex-wrap:wrap"><div class="grow" style="min-width:200px"><p class="b">아직 JUMP 엑셀이 없어요</p><p class="m sm">넣어 주시면 이미 채운 항목은 빼고 알려 드려요.</p></div><button class="btn s t" data-do="me">엑셀 넣기</button></section>` : ""}${asks ? mine : ""}${s.cards[0] ? hero(s.cards[0]) : `<section class="card"><p>맞는 공지가 올라오면 알려 드릴게요. 따로 확인하지 않으셔도 돼요.</p></section>`}
-      ${rest.length ? `<section class="card" style="padding-block:15px"><button class="fold" data-do="others" aria-expanded="${ui.others}"><b class="b">나머지 공지 ${s.others_count}개</b><span class="m sm">${esc(s.others_text)}</span>${icon("down", 19)}</button>${ui.others ? `<ul style="margin-top:8px">${rest.map(line).join("")}</ul>` : ""}</section>` : ""}
-      ${asks ? "" : mine}</div>
+    <div class="indent">${!st.mine && !st.people.some((p) => p.key === "me") ? `<section class="card row sp" style="gap:16px;flex-wrap:wrap"><div class="grow" style="min-width:200px"><p class="b">지금은 가상 학생의 화면이에요</p><p class="m sm">내 정보를 넣으면 나에게 맞는 공지와 남은 점수를 알려 드려요.</p></div><button class="btn s t" data-do="fresh">내 정보로 시작하기</button></section>` : ""}${s.data_origin === "manual" ? `<section class="card row sp" style="gap:16px;flex-wrap:wrap"><div class="grow" style="min-width:200px"><p class="b">아직 JUMP 엑셀이 없어요</p><p class="m sm">넣어 주시면 이미 채운 항목은 빼고 알려 드려요.</p></div><button class="btn s t" data-do="me">엑셀 넣기</button></section>` : ""}${asks ? mine : ""}${s.cards[0] ? hero(s.cards[0]) : `<section class="card"><p>맞는 공지가 올라오면 알려 드릴게요. 따로 확인하지 않으셔도 돼요.</p></section>`}
+      ${rest.length ? `<section class="card" style="padding-block:15px"><button class="fold" data-do="others" aria-expanded="${ui.others}"><b class="b">나머지 공지 ${s.others_count}개</b><span class="m sm">${esc(s.others_text)}</span>${icon("down", 19)}</button>${ui.others ? `<ul style="margin-top:8px">${rest.map(line).join("")}</ul>${plain(s)}` : ""}</section>` : ""}
+      ${asks ? "" : mine}<a class="btn t phone" href="#acts" style="width:100%;margin-top:12px">활동 전체 보기</a></div>
     <div class="talk">${talk(ui.chat.slice(-2))}</div>${composer("home")}
   </div><aside class="aside">${side()}</aside></div>`;
 }
 
 function side() {
-  const s = st.screen, soon = s.entries.filter((e) => e.kind !== "deadline" && day(e.day) >= day(s.now)).slice(0, 4);
+  const s = st.screen, soon = s.entries.filter((e) => e.kind !== "deadline" && !e.past).slice(0, 4);
   const todos = s.todos.length ? s.todos : s.cards.filter((c) => c.due).sort((a, b) => a.due.localeCompare(b.due)).slice(0, 3).map((c) => ({ title: `${c.name} 신청`, text: c.due_text, days_left: c.days_left, notice: c.notice_id }));
   return `<section><div class="row sp"><h2>${s.todos.length ? "해야 할 일" : "곧 마감되는 신청"}</h2><span class="m sm">${todos.length ? `${todos.length}개` : ""}</span></div>
       ${todos.length ? `<ul>${todos.map((t) => `<li class="li"><span class="d ${hot(t.days_left)}">${left(t.days_left)}</span><div class="grow"><p class="b">${esc(t.title)}</p><p class="m sm">${esc(t.text)}</p></div>${t.notice ? `<a class="btn s t" href="#acts/${esc(t.notice)}">보기</a>` : link(t.source_url, "공지 열기", "btn s t", false)}</li>`).join("")}</ul>` : `<p class="empty">마감이 다가온 것이 없어요.</p>`}</section>
@@ -192,7 +197,7 @@ const short = (text) => { const d = day(text); return `${d.getMonth() + 1}/${d.g
 function talk(rows) {
   return rows.map(({ q, a }, n) => `<p class="bub">${esc(q)}</p>${a ? `<div class="say">${avatar()}<div class="body">${a.lines.map((l) => `<p>${esc(l)}</p>`).join("")}
     ${a.items.length ? `<ul class="found">${a.items.map((i) => `<li class="li"><div class="grow"><p class="b">${esc(i.title)}</p>${i.text ? `<p class="m sm">${esc(i.text)}</p>` : ""}</div>${i.chip ? `<span class="tag n">${esc(i.chip)}</span>` : ""}${i.notice_id ? `<a class="btn s t" href="#acts/${esc(i.notice_id)}">보기</a>` : link(i.source_url, "공지 열기", "btn s t", false)}</li>`).join("")}</ul>` : ""}
-    ${a.buttons.length ? `<div class="row gap" style="margin-top:11px;flex-wrap:wrap">${a.buttons.map((b) => (b.kind === "url" ? link(b.value, esc(b.label), "btn s t") : b.kind === "undo" && (n < rows.length - 1 || a.gone) ? "" : `<button class="btn s ${b.kind === "card" ? "t" : "q"}" data-do="follow" data-kind="${esc(b.kind)}" data-value="${esc(b.value)}">${esc(b.label)}</button>`)).join("")}</div>` : ""}</div></div>` : ""}`).join("");
+    ${a.buttons.length ? `<div class="row gap" style="margin-top:11px;flex-wrap:wrap">${a.buttons.map((b) => (b.kind === "url" ? link(b.value, esc(b.label), "btn s t") : b.kind === "undo" && (n < rows.length - 1 || a.gone) ? "" : `<button class="btn s ${["card", "act"].includes(b.kind) ? "t" : "q"}" data-do="follow" data-kind="${esc(b.kind)}" data-value="${esc(b.value)}">${esc(b.label)}</button>`)).join("")}</div>` : ""}</div></div>` : ""}`).join("");
 }
 
 function composer(at) {
@@ -223,17 +228,18 @@ const wide = (m) => { const have = m.have ?? (m.left === 0 ? m.need : 0); return
 const track = (m, plan) => { const [a, b] = wide(m); return `<div class="bar" role="img" aria-label="${esc(m.label)} ${m.have === null ? "" : num(m.have)} / ${num(m.need)}${m.unit}"><i style="width:${a}%"></i>${plan && b ? `<i class="p" style="width:${b}%"></i>` : ""}</div>`; };
 const goal = (m) => (m.have === null && m.left === 0 ? ` ${num(m.need)}${m.unit} 이상` : ` / ${num(m.need)}${m.unit}`);
 const have = (m) => (m.have !== null ? num(m.have) : m.left === 0 ? "채움" : "확인 필요");
-const meter = (m) => `<div class="meter"><div class="row sp"><span class="b">${m.label}</span><span><b>${have(m)}</b><span class="m">${goal(m)}</span></span></div>${track(m, false)}${m.waiting ? `<p class="m sm" style="margin-top:6px">승인 대기 ${num(m.waiting)}점은 아직 더하지 않았어요</p>` : ""}</div>`;
+const apart = (m) => [m.waiting && `승인 대기 ${num(m.waiting)}점은 아직 더하지 않았어요`, m.marked && `들어왔다고 표시한 ${num(m.marked)}점은 엑셀로 확인한 뒤에 더해요`].filter(Boolean).map((t) => `<p class="m sm" style="margin-top:6px">${t}</p>`).join("");
+const meter = (m) => `<div class="meter"><div class="row sp"><span class="b">${m.label}</span><span><b>${have(m)}</b><span class="m">${goal(m)}</span></span></div>${track(m, false)}${apart(m)}</div>`;
 
 function belt() {
   const s = st.screen, p = s.plan, synced = day(s.synced_at), names = { doing: "하는 중", now: "지금 신청할 것", anytime: "공지 없이 할 수 있는 것", wait: "공지를 기다릴 것" };
-  const step = (t) => `<li class="li"><div class="grow"><p class="row gap" style="flex-wrap:wrap"><span class="b">${esc(t.title)}</span><span class="tag n">${{ required: "필수", elective: "선택", total: "총점" }[t.kind]}${t.points && t.when !== "wait" ? ` +${num(t.points)}점` : ""}</span></p><p class="m sm" style="margin-top:2px">${esc(t.text)}</p></div>${t.when === "now" ? `<a class="btn s t" href="#acts/${esc(card(t.offering_id || t.offering_ids[0])?.notice_id || "")}">보기</a>` : t.when === "wait" ? `<span class="m sm row" style="gap:5px">${icon("bell", 17)}</span>` : link(t.source_url, "공지", "lk")}</li>`;
+  const step = (t) => `<li class="li"><div class="grow"><p class="row gap" style="flex-wrap:wrap"><span class="b">${esc(t.title)}</span><span class="tag n">${{ required: "필수", elective: "선택", total: "총점" }[t.kind]}${t.points && t.when !== "wait" ? ` +${num(t.points)}점` : ""}</span></p><p class="m sm" style="margin-top:2px">${esc(t.text)}</p></div>${t.when === "now" ? (card(t.offering_id || t.offering_ids[0]) ? `<a class="btn s t" href="#acts/${esc(card(t.offering_id || t.offering_ids[0]).notice_id)}">보기</a>` : link(t.source_url, "공지", "lk")) : t.when === "wait" ? `<span class="m sm row" style="gap:5px">${icon("bell", 17)}</span>` : link(t.source_url, "공지", "lk")}</li>`;
   const groups = Object.entries(names).map(([w, name]) => [name, p.steps.filter((t) => t.when === w)]).filter(([, rows]) => rows.length);
   const most = Math.max(...s.breakdown.map((b) => b.points), 1), elective = s.meters.find((m) => m.key === "elective");
   const filled = `<section class="card"><h2>채운 필수 ${s.filled.length}개</h2>${s.filled.length ? `<ul class="checks">${s.filled.map((f) => `<li class="li">${icon("check", 19, 2.2)}<span class="grow">${esc(f.name)}</span><span class="m sm">${esc(f.detail)}</span></li>`).join("")}</ul>` : `<p class="empty">아직 없어요.</p>`}</section>`;
   const bare = !(elective && s.breakdown.length) && !p.ways.length; // 선택 점수가 없는 벨트는 채운 필수를 옆에 둔다.
   return `<div class="page"><header class="row sp" style="gap:24px;flex-wrap:wrap;margin-bottom:20px"><div class="row" style="gap:14px">${avatar()}<div><h1>${esc(s.belt_headline)}</h1><p class="m sm">${s.data_origin === "manual" ? "JUMP 엑셀을 넣기 전이라 이미 채운 항목은 빠져 있어요" : `JUMP 자료 ${synced.getFullYear()}년 ${synced.getMonth() + 1}월 ${synced.getDate()}일 기준`}</p></div></div><div style="width:min(360px,100%)">${strips(s)}</div></header>
-    <div class="three">${s.meters.map((m) => `<section class="card"><h3>${m.label}</h3><p class="num">${have(m)}<span class="m">${goal(m)}</span></p>${track(m, true)}<div class="row sp m sm" style="margin-top:9px"><span>${m.left === null ? "엑셀을 올려 주세요" : m.left ? `${num(m.left)}${m.unit} 남음` : "다 채움"}</span>${m.planned !== null && wide(m)[1] ? `<span>모두 하면 ${num(m.planned)}${m.unit}</span>` : ""}</div>${m.waiting ? `<p class="sm" style="margin-top:4px">승인 대기 ${num(m.waiting)}점 (아직 더하지 않음)</p>` : ""}</section>`).join("")}</div>
+    <div class="three">${s.meters.map((m) => `<section class="card"><h3>${m.label}</h3><p class="num">${have(m)}<span class="m">${goal(m)}</span></p>${track(m, true)}<div class="row sp m sm" style="margin-top:9px"><span>${m.left === null ? "엑셀을 올려 주세요" : m.left ? `${num(m.left)}${m.unit} 남음` : "다 채움"}</span>${m.planned !== null && wide(m)[1] ? `<span>모두 하면 ${num(m.planned)}${m.unit}</span>` : ""}</div>${apart(m)}</section>`).join("")}</div>
     <p class="legend">${s.meters.some((m) => wide(m)[1]) ? `<i></i>옅은 부분은 하는 중인 것과 지금 신청할 활동 ${p.forecast.activities}개를 모두 했을 때예요.` : ""}</p>
     <div class="two"><div><section class="card"><h2>이 순서로 하면 돼요</h2>${p.lines.map((l) => `<p class="m" style="margin-top:3px">${esc(l)}</p>`).join("")}${groups.map(([name, rows]) => `<p class="group">${name}</p><ul>${rows.map(step).join("")}</ul>`).join("")}</section>
       ${bare ? "" : filled}</div>
@@ -257,7 +263,7 @@ function acts() {
   const open = all().find((c) => c.notice_id === ui.notice) || (small || ui.tab === "going" ? null : rows[0]);
   const tabs = [["open", `신청 가능 ${s.cards.length}`], ["going", `고른 활동 ${s.going.length}`], ["rest", `나머지 ${s.others.length}`]];
   const pick = (c) => `<a class="pick" href="#acts/${esc(c.notice_id)}" ${open === c ? 'aria-current="true"' : ""}><div class="row sp">${tag(c)}<span class="d ${hot(c.days_left)}" style="width:auto">${c.quiet ? "" : left(c.days_left)}</span></div><h3>${esc(c.name)}</h3><p class="m sm">${c.quiet ? esc(c.hint) : until(c)}</p>${c.quiet ? "" : `<p class="sm" style="margin-top:5px${c.pick ? ";color:var(--g)" : ""}">${esc(c.hint)}</p>`}</a>`;
-  const list = ui.tab === "going" ? (s.going.length ? `<section class="card">${going(s.going)}</section>` : `<p class="empty">아직 고른 활동이 없어요.</p>`) : `<p class="m sm">${ui.tab === "open" ? "마감이 가까운 순서" : "지금 신청하지 않아도 되는 공지"}</p>${rows.map(pick).join("") || `<p class="empty">없어요.</p>`}`;
+  const list = ui.tab === "going" ? (s.going.length ? `<section class="card">${going(s.going)}</section>` : `<p class="empty">아직 고른 활동이 없어요.</p>`) : `<p class="m sm">${ui.tab === "open" ? "마감이 가까운 순서" : "지금 신청하지 않아도 되는 공지"}</p>${rows.map(pick).join("") || `<p class="empty">없어요.</p>`}${ui.tab === "rest" ? plain(s) : ""}`;
   const elective = s.meters.find((m) => m.key === "elective");
   const sum = ui.tab === "open" && elective && elective.planned > elective.have ? `<p class="sm m" style="margin-top:14px">계획대로 하면 선택 점수가 ${num(elective.planned)}점이 돼요.</p>` : "";
   return `<div class="split ${ui.notice ? "open" : ""}"><div class="list"><h1>활동</h1><div class="seg" role="tablist">${tabs.map(([k, label]) => `<button role="tab" aria-selected="${ui.tab === k}" data-do="tab" data-value="${k}">${label}</button>`).join("")}</div>${list}${sum}</div>
@@ -306,10 +312,11 @@ function openMe(fresh = false) {
     }
     return `<label class="f">${label}<input name="${q.field}" ${q.kind === "number" ? 'type="number" min="1" max="20"' : 'maxlength="60"'} value="${esc(Array.isArray(value) ? value.join(", ") : value ?? "")}"></label>`;
   };
+  if ($("me").contains(bar)) document.body.append(bar);
   $("me").innerHTML = `<div class="row sp"><h2 style="font-size:20px">${fresh ? "내 정보로 시작하기" : "내 정보"}</h2><button class="x" data-do="close" aria-label="닫기">${icon("x", 22)}</button></div>
     <p class="m sm">답은 이 컴퓨터에만 저장하고 AI 모델에는 보내지 않아요.${st.mine || fresh ? "" : " 지금은 가상 학생이라 고친 것을 저장하지 않아요."}</p>
     ${fresh ? "" : `<section><h3>누구의 화면인가요</h3><div class="chips" style="margin:8px 0 0">${st.people.map((p) => `<button class="chip" aria-pressed="${p.key === st.who}" data-do="who" data-value="${p.key}">${esc(p.label.split(" · ")[0].replace(/^가상 /, ""))}</button>`).join("")}${own ? "" : `<button class="chip" data-do="fresh">내 정보로 시작하기</button>`}</div></section>`}
-    ${st.mine && !fresh ? `<section><h3>JUMP 엑셀</h3><p class="m sm">벨트 이수현황과 포인트 승인내역을 한 번에 골라 주세요. 학기에 한두 번이면 충분해요.</p><label class="btn t s" style="margin-top:9px;cursor:pointer">엑셀 고르기<input type="file" accept=".xlsx" multiple hidden data-do="excel"></label></section>` : ""}
+    ${st.mine && !fresh ? `<section><h3>JUMP 엑셀</h3><p class="m sm">벨트 이수현황과 포인트 승인내역을 넣어 주세요. 하나씩 올려도 먼저 올린 것은 그대로 남아요. 학기에 한두 번이면 충분해요.</p><label class="btn t s" style="margin-top:9px;cursor:pointer">엑셀 고르기<input type="file" accept=".xlsx" multiple hidden data-do="excel"></label></section>` : ""}
     <form data-do="${fresh ? "start" : "save"}"><section class="form">${st.questions.map(field).join("")}</section>
       ${fresh ? "" : `<section><h3>취향</h3><p class="m sm">날짜가 여럿일 때 고르는 데만 써요.</p><p class="sm" style="margin-top:10px">피하고 싶은 요일</p><div class="chips" style="margin-top:6px">${DAYS.map(([k, v]) => `<button type="button" class="chip" name="avoid" value="${k}" aria-pressed="${who.preference.avoid_days.includes(k)}" data-do="toggle">${v}</button>`).join("")}</div>
       <label class="f" style="max-width:240px">좋아하는 시간<select name="like_time">${[["", "상관없어요"], ["morning", "오전"], ["afternoon", "오후"], ["evening", "저녁"]].map(([k, v]) => `<option value="${k}" ${(who.preference.like_time || "") === k ? "selected" : ""}>${v}</option>`).join("")}</select></label></section>`}
@@ -341,6 +348,7 @@ const closeAll = () => document.querySelectorAll("dialog[open]").forEach((d) => 
 
 async function act(action, id, start) {
   const reply = await send("/api/act", { action, offering_id: id, start });
+  if (action === "select") delete ui.picks[card(id)?.notice_id]; // 남은 활동은 줄 순서가 달라진다.
   if (ui.view === "acts" && action === "select") go("acts", "going");
   take(reply, Boolean(reply.sheet));
   if (reply.sheet) openSheet(reply.sheet);
@@ -357,10 +365,12 @@ const DO = {
   act: (d) => run(() => act(d.action, d.id, d.start)),
   ask: (d) => run(() => ask(d.value)),
   undo: (d) => run(async () => { closeAll(); $("toast").classList.remove("on"); if (d.value === "memory") { const last = ui.chat.at(-1)?.a; if (last) last.gone = true; take(await send("/api/undo", {})); } else await act(...d.value.split(/:(.*)/s)); }),
-  follow: (d) => { if (d.kind === "ask") return DO.ask(d); if (d.kind === "undo") return DO.undo(d); if (d.kind === "card") return go("acts", d.value); if (d.value === "me") return openMe(); const [view, tab] = d.value.split(":"); go(view, { rest: "rest", going: "going" }[tab]); },
+  follow: (d) => { if (d.kind === "ask") return DO.ask(d); if (d.kind === "undo") return DO.undo(d); if (d.kind === "card") return go("acts", d.value); if (d.kind === "act") return run(() => act(...d.value.split(/:(.*)/s))); if (d.value === "me") return openMe(); const [view, tab] = d.value.split(":"); go(view, { rest: "rest", going: "going" }[tab]); },
   drop: (d) => run(async () => take(await send("/api/event/drop", d.number !== undefined ? { number: Number(d.number) } : { weekly: Number(d.weekly) }))),
-  who: (d) => run(async () => { Object.assign(ui, { picks: {}, chat: [], month: null, day: null }); take(await send("/api/who", { who: d.value })); openMe(); }),
+  who: (d) => run(async () => { bar.classList.remove("on"); Object.assign(ui, { picks: {}, chat: [], month: null, day: null }); take(await send("/api/who", { who: d.value })); openMe(); }),
 };
+
+document.addEventListener("close", place, true); // 창을 닫아도 안내는 남긴다.
 
 document.addEventListener("click", (event) => {
   const el = event.target.closest("[data-do]");
