@@ -662,7 +662,7 @@ def _recommend(
     if not offerings:
         return
     status = requirement_status(student, snapshot)
-    touched = {t.program_key for t in services.list_tasks(student.student_id)}
+    touched = {t.program_key for t in services.list_tasks(student.student_id)} | set(student.dismissed)
     chosen = _chosen(student, services, known)
     results = [
         (o, m) for o in offerings if o.program_key not in touched and _LOST not in o.to_confirm and not sibling(o, chosen)
