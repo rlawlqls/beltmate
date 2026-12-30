@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from typing import NamedTuple
@@ -59,13 +60,13 @@ def following(tasks: list[Task], offerings: list[Offering], snapshot: JumpSnapsh
     chosen = [o for o in current if o.program_key in mine]
     joined = [o for o in current if o.program_key in links or o.program_key in mine and applied(mine[o.program_key])]
     unsure = [
-        o for o in chosen if o not in joined and _apply_over(o, now)
+        o for o in chosen if o not in joined and apply_over(o, now)
         and any(t.type == "apply" and t.status == "todo" for t in mine[o.program_key])
     ]
     return Following(chosen, joined, unsure, links)
 
 
-def _apply_over(offering: Offering, now: datetime) -> bool:
+def apply_over(offering: Offering, now: datetime) -> bool:
     closes, end = offering.apply_close_at, activity_end(offering)
     return offering.closed or closes.confirmed and closes.value < now or end is not None and end < now
 
@@ -142,8 +143,12 @@ def next_actions(
     now: datetime,
     point_deadline: datetime | None = None,
     links: dict[str, PointRecord] | None = None,
+    settle: Sequence[Offering] = (),
 ) -> NextActions:
-    """joined는 학생이 신청하거나 참여한 활동이다. point_deadline은 학기별 포인트 신청 마감."""
+    """joined는 학생이 신청하거나 참여한 활동이다. point_deadline은 학기별 포인트 신청 마감.
+
+    settle은 to_settle이 고른, 엑셀로 확인할 때가 된 활동이다. 평소에는 엑셀을 청하지 않고 버튼으로 묻는다.
+    """
     result = NextActions()
     need_points: list[Offering] = []
     links = link_records(joined, snapshot.points) if links is None else links
@@ -162,7 +167,7 @@ def next_actions(
     for record in snapshot.points:
         if record.point_id not in linked and not _superseded(record, snapshot.points):
             _with_record(student, record, now, point_deadline, result, None)
-    _ask_points(student, need_points, result)
+    _ask_points(student, list({o.program_key: o for o in [*need_points, *settle]}.values()), result)
     _not_reflected(student, snapshot, status, result)
     result.waiting = list(dict.fromkeys(result.waiting))
     result.tasks.sort(key=lambda t: (t.priority, t.due_at or datetime.max, t.task_key))
@@ -174,7 +179,8 @@ def _without_record(student, offering, snapshot, now, point_deadline, result, ne
     if end is None or end > now:
         return
     unknown = not snapshot.has_points or unseen(offering, snapshot, now)
-    if unknown:
+    if not snapshot.has_points and snapshot.belt_items and snapshot.synced_at >= end:
+        # 활동 뒤에 이수현황만 올렸으면 이 활동이 들어 있는지 승인내역으로 확인해야 한다.
         need_points.append(offering)
     if offering.point_entry == "student":
         task = point_task(student, offering, now)
@@ -195,6 +201,36 @@ def unseen(offering: Offering, snapshot: JumpSnapshot, now: datetime) -> bool:
     return bool(checkable) and now > checkable and not (snapshot.has_points and snapshot.synced_at >= checkable)
 
 
+SETTLE_DAYS = 14  # 학기 포인트 신청 마감 며칠 전부터 엑셀로 확인할지
+_LONG_DAYS = 60  # 학기 마감을 모르면 활동이 끝나고 이만큼 지났을 때부터 한 달 동안 확인한다
+
+
+def to_settle(
+    snapshot: JumpSnapshot, joined: Sequence[Offering], links: dict[str, PointRecord], now: datetime,
+    point_deadline: datetime | None = None, ready: bool = False,
+) -> list[Offering]:
+    """엑셀로 확인할 때가 됐으면 확인할 활동을, 아니면 빈 목록을 돌려준다.
+
+    학기 포인트 신청 마감이 가깝거나, 표시한 대로면 벨트를 다 채웠거나(ready), 활동이 끝나고 오래 지났을 때만 청한다.
+    snapshot은 marks.carry를 거친 자료다.
+    """
+    marked = {m.program_key for m in snapshot.marks if m.counted}
+
+    def open_(offering: Offering) -> bool:
+        end, record = activity_end(offering), links.get(offering.program_key)
+        if end is None or end > now or record and record.status != "submitted":
+            return False
+        if snapshot.has_points and snapshot.synced_at >= end and now - snapshot.synced_at < timedelta(days=SETTLE_DAYS):
+            return False  # 며칠 전에 올린 엑셀이 있으면 또 청하지 않는다.
+        return offering.program_key in marked or unseen(offering, snapshot, now)
+
+    left = [o for o in joined if open_(o)]
+    ahead = point_deadline is not None and now < point_deadline
+    near = ahead and point_deadline <= now + timedelta(days=SETTLE_DAYS)
+    late = not ahead and any(timedelta(days=_LONG_DAYS) <= now - activity_end(o) < timedelta(days=_LONG_DAYS + 30) for o in left)
+    return left if near or ready or late else []
+
+
 def _ask_points(student, offerings: list[Offering], result) -> None:
     if not offerings:
         return
@@ -210,6 +246,10 @@ def _ask_points(student, offerings: list[Offering], result) -> None:
 def why_upload(offerings: list[Offering]) -> str:
     more = f" 외 {len(offerings) - 1}개" if len(offerings) > 1 else ""
     return f"{offerings[0].name}{more}의 포인트가 들어왔는지 확인하려면 JUMP에서 포인트 승인내역 엑셀을 새로 받아 올려야 합니다."
+
+
+def why_ready(belt: str) -> str:
+    return f"표시하신 대로면 {belt}에 필요한 것을 모두 채웠습니다. 벨트를 신청하기 전에 JUMP의 벨트이수현황과 포인트 승인내역 엑셀을 새로 받아 올려 주세요."
 
 
 def _with_record(student, record: PointRecord, now, point_deadline, result, offering) -> None:

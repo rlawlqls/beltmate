@@ -9,11 +9,12 @@ from datetime import date, datetime, timedelta
 from functools import lru_cache
 from os.path import commonprefix
 
-from .contracts import JumpSnapshot, MatchResult, Model, Notice, Offering, RequirementStatus, Student, Task
+from .contracts import CheckIn, JumpSnapshot, MatchResult, Model, Notice, Offering, RequirementStatus, Student, Task
 from .extract import Extraction, clean_title, extract, program_key, words
 from .llm import NoticeModel
+from .marks import carry, check_ins
 from .match import judge, match
-from .next_action import Change, NextActions, ask_applied, compare, following, looks_older, next_actions, resolved
+from .next_action import Change, NextActions, ask_applied, compare, following, looks_older, next_actions, resolved, to_settle
 from .requirements import requirement_status
 from .rules import belt_rule
 from .sources import Loader
@@ -27,6 +28,7 @@ class Overview(Model):
     matches: list[MatchResult]
     actions: NextActions
     changes: list[Change] = []
+    check_ins: list[CheckIn] = []  # 고른 활동마다 지금 단계와 누를 버튼. 답이 필요한 것부터.
     warnings: list[str] = []  # 올린 자료에 대한 주의. 화면 맨 위에 보여준다.
 
 
@@ -291,9 +293,10 @@ def overview(
     point_deadline: datetime | None = None,
 ) -> Overview:
     """①③⑥ 자료가 바뀔 때마다 다시 부른다. 여러 번 불러도 할 일이 늘지 않는다."""
+    current, tasks = latest(offerings), store.list_tasks(student.student_id)
+    confirmed = requirement_status(student, snapshot.model_copy(update={"marks": [], "marks_to_confirm": []}))
+    snapshot = carry(snapshot, current, tasks)
     status = requirement_status(student, snapshot)
-    current = latest(offerings)
-    tasks = store.list_tasks(student.student_id)
     follow, mine = following(tasks, current, snapshot, now), by_program(tasks)
     matches = match(student, snapshot, current, now, follow.chosen)
     joined = [o for o in follow.joined if o.program_key in follow.links or not checked(mine[o.program_key])]
@@ -301,13 +304,16 @@ def overview(
     for result in matches:
         if result.verdict in ("RECOMMEND", "CHECK_NEEDED") and (other := sibling(by_id[result.offering_id], follow.chosen)):
             result.to_confirm.append(f"같은 교육의 다른 차수를 이미 골랐습니다: {other.name}")
-    actions = next_actions(student, snapshot, status, joined, now, point_deadline, follow.links)
+    settle = to_settle(snapshot, follow.joined, follow.links, now, point_deadline, bool(status.pending and status.pending.ready))
+    # JUMP에 반영됐는지는 표시한 점수를 뺀 결과로 확인한다.
+    actions = next_actions(student, snapshot, confirmed, joined, now, point_deadline, follow.links, settle)
     actions.to_confirm = [ask_applied(o) for o in follow.unsure]
     older = previous is not None and looks_older(previous, snapshot)
-    _store(store, student, snapshot, status, actions, tasks, {o.program_key for o in current}, older)
+    _store(store, student, snapshot, confirmed, actions, tasks, {o.program_key for o in current}, older)
     _link(status, matches, current, store.list_tasks(student.student_id))
     return Overview(
         status=status, matches=matches, actions=actions, changes=compare(previous, snapshot) if previous else [],
+        check_ins=check_ins(snapshot, current, store.list_tasks(student.student_id), now),
         warnings=[_OLDER] if older else [],
     )
 
