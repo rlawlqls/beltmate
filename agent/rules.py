@@ -26,6 +26,11 @@ def activities() -> dict[str, dict]:
     return _load("activities.json")["activities"]
 
 
+def seasons() -> dict:
+    """지난 공지에서 확인한 모집 시기."""
+    return _load("seasons.json")
+
+
 def activity_name(code: str) -> str:
     return activities().get(code, {}).get("name", "분류되지 않은 활동")
 

@@ -1,0 +1,36 @@
+{
+  "source": "전북대 교내공지 620건(2026년 3월 10~23일, 4월 17~21일, 5월 6~18일, 6월 23일~7월 8일, 9월 8~13일, 10월 31일~11월 20일에 올라온 글)과 examples/notices의 12월 공지",
+  "year": 2026,
+  "note": "모은 날짜의 공지에서 모집을 확인한 달만 적었다. 없는 달에 모집이 없다는 뜻이 아니다.",
+  "months": {
+    "INTERVIEW_ADVANCED": [3, 4, 5, 11],
+    "INTERVIEW_BASIC": [3, 4, 5, 11],
+    "RESUME_EDU": [3, 4, 5, 9, 11],
+    "MENTOR_PEER_FAIR": [5, 11],
+    "COMPANY_VISIT": [5, 9, 11],
+    "INTERNSHIP": [5, 7, 11],
+    "NCS_TEST": [6, 11],
+    "NCS_EDU": [5, 11],
+    "JOB_CAMP": [6, 9],
+    "JOB_BRIEFING": [3, 6, 9, 11],
+    "JOB_COURSE": [6, 7, 12],
+    "MENTOR_GRADUATE": [3, 5, 9],
+    "PUBLIC_CREDIT": [4, 5, 9],
+    "CAREER_WORKSHOP": [5, 11],
+    "CAREER_CAMP": [11, 12],
+    "COMPANY_MASTER": [5],
+    "LECT_GUEST": [3, 5, 11],
+    "LECT_CAMPUS": [3, 4, 5, 6, 7, 9, 11]
+  },
+  "anytime": {
+    "PLAN_1": "JUMP에서 바로 작성할 수 있어요.",
+    "PLAN_2": "JUMP에서 바로 작성할 수 있어요.",
+    "PLAN_3": "JUMP에서 바로 작성할 수 있어요.",
+    "PLAN_4": "JUMP에서 바로 작성할 수 있어요.",
+    "COUNSEL": "JUMP에서 상담 시간을 골라 예약해요.",
+    "BOOK": "권장도서를 읽고 감상문을 쓰면 돼요.",
+    "LANG": "시험 날짜와 성적 발표일이 있어 일찍 접수하는 편이 좋아요.",
+    "AI_INTERVIEW": "취업진로지원과의 AI 인터뷰스튜디오에서 응시해요.",
+    "RESUME_CLINIC": "취업진로지원과 홈페이지의 입사지원서 클리닉에서 언제든 신청해요."
+  }
+}
