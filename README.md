@@ -10,9 +10,31 @@ JUMP에서 받은 엑셀로 남은 요건을 계산하고, 교내공지의 본�
 | --- | --- | --- |
 | `agent/` | 요건 계산, 공지 읽기, 적합성 판단, 할 일 생성, 다음 행동 결정 | A |
 | `backend/` | 공지 수집, 저장, 할 일·일정·알림 관리 | B |
-| `frontend/` | 화면 | B |
+| `frontend/` | 비서 화면. `agent/web.py`가 보여줌 | 함께 |
 | `examples/` | 공지 예시와 가상 학생 | 함께 |
 | `tests/` | 자동 테스트 | A |
+
+## 비서 화면
+
+```powershell
+.venv\Scripts\python -m agent web --example
+```
+
+브라우저에 비서 화면이 열립니다. 이 컴퓨터에서만 볼 수 있고, 끝내려면 `Ctrl+C`를 누릅니다. 공지는 예시입니다.
+
+- **홈**: 지금 필요한 활동과 날짜 고르기, 해야 할 일, 내 벨트
+- **대화**: "뭐가 남았어?", "면접 왜 3차야?"에 답하고, "1월 8일 9시~12시 치과", "금요일은 피하고 싶어"를 기억
+- **내 벨트**: 필수·선택·총점과 남은 항목을 채우는 순서
+- **활동**: 신청할 수 있는 공지, 고른 활동, 나머지 공지와 그 까닭
+- **일정**: 신청 마감, 벨트 활동, 내 일정
+
+왼쪽 아래 이름을 누르면 가상 학생을 바꾸거나, 내 정보로 시작하거나, 시연용 날짜를 옮깁니다. `--example` 없이 실행하면 저장한 내 정보로 시작합니다. 내 정보와 엑셀은 `local/`에만 저장합니다. `local/avatar.png`를 두면 비서 그림으로 씁니다.
+
+같은 계획을 글로만 보려면 `plan`을 씁니다.
+
+```powershell
+.venv\Scripts\python -m agent plan --example
+```
 
 ## 실행
 
@@ -200,6 +222,27 @@ said.check_in   # 이어서 보여줄 버튼
 - 누를 수 없는 때면 `ValueError`가 나고, 그 말을 학생에게 그대로 보여주면 됩니다.
 - 비서의 말(`tell`)에도 표시한 점수를 넣으려면 `agent.marks.carry(snapshot, offerings, tasks)`를 거친 자료를 넣습니다. `overview`와 `runner.py`의 함수는 스스로 합니다.
 - 엑셀은 처음 한 번, 학기 포인트 신청 마감 2주 전, 표시한 대로 벨트를 다 채웠을 때만 청합니다. `point_deadline`을 넣지 않으면 활동이 끝나고 두 달 뒤에 청합니다.
+
+화면 하나에 필요한 자료는 `agent/screen.py`의 `build`가 한 번에 만듭니다. 문구, 날짜, 막대 위치까지 들어 있어 화면은 그리기만 합니다.
+
+```python
+from agent.session import Session
+
+s = Session(이름, student, snapshot, offerings, services, now, checked=확인한_공지_수, keep=저장할_함수)
+s.screen()                          # 화면 자료(Screen)
+s.act("select", offering_id)        # 버튼. select, dismiss, restore와 위 표의 action
+s.ask("뭐가 남았어?")                  # 질문에 답하거나, 말한 일정과 취향을 기억
+s.edit({"grade": 4})                # 내 정보
+s.add_event({"start": "2027-01-08T09:00", "end": "2027-01-08T12:00", "label": "치과"})
+s.load_excel([엑셀1, 엑셀2])          # JUMP 엑셀
+```
+
+- 모두 `Reply`를 돌려줍니다. `lines`는 비서의 말, `answer`는 질문의 답, `undo`는 되돌리기, `screen`은 바뀐 화면입니다. 할 수 없는 일이면 `ValueError`가 나고 그 말을 그대로 보여주면 됩니다.
+- `agent/web.py`는 한 사람이 자기 컴퓨터에서 쓰는 서버입니다. 로그인이 없으니 **그대로 인터넷에 올리지 마세요.** 배포할 때는 담당 B의 서버가 로그인한 사용자의 자료로 `Session`을 만들고 같은 주소(`/api/state`, `/api/act` …)로 답하면 `frontend/`를 그대로 쓸 수 있습니다.
+- `keep(student, files)`은 내 정보나 엑셀이 바뀔 때 불립니다. `files`가 `None`이면 엑셀은 그대로입니다. `student`에는 일정, 취향, 관심 없는 활동(`dismissed`)도 들어 있습니다.
+- `Screen.plan`은 남은 항목을 채우는 순서입니다(`agent/plan.py`). `steps`의 `when`은 `doing`(하는 중), `now`(지금 신청), `anytime`(공지 없이 가능), `wait`(공지 기다리기)입니다. 화면 없이 계획만 쓰려면 `make_plan`을 부릅니다.
+- `agent/data/seasons.json`은 활동마다 2026년에 모집한 달입니다. 예상일 뿐이라 "2026년에는 5월에 모집했어요"라고만 말합니다.
+- 질문 답하기와 기억은 AI 모델을 부르지 않습니다. 질문에 이름이나 학번이 들어 있을 수 있기 때문입니다. 모르는 질문에는 모른다고 답합니다.
 
 학생이 활동을 고른 뒤의 흐름에서 지킬 것입니다.
 
