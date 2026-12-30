@@ -18,7 +18,7 @@ from .next_action import Change, NextActions, ask_applied, compare, following, l
 from .requirements import requirement_status
 from .rules import belt_rule
 from .sources import Loader
-from .tasks import TaskStore, by_program, checked, finish_tasks, save, tasks_for_selection
+from .tasks import TaskStore, by_program, checked, finish_tasks, my_days, on_day, pick_day, save, tasks_for_selection
 
 
 class Overview(Model):
@@ -293,7 +293,8 @@ def overview(
     point_deadline: datetime | None = None,
 ) -> Overview:
     """①③⑥ 자료가 바뀔 때마다 다시 부른다. 여러 번 불러도 할 일이 늘지 않는다."""
-    current, tasks = latest(offerings), store.list_tasks(student.student_id)
+    tasks = store.list_tasks(student.student_id)
+    current = my_days(latest(offerings), tasks)
     confirmed = requirement_status(student, snapshot.model_copy(update={"marks": [], "marks_to_confirm": []}))
     snapshot = carry(snapshot, current, tasks)
     status = requirement_status(student, snapshot)
@@ -335,10 +336,13 @@ def _store(store: TaskStore, student, snapshot, status, actions: NextActions, ta
     actions.tasks = [t for t in actions.tasks if t.task_key in todo]
 
 
-def select(student: Student, snapshot: JumpSnapshot, offering: Offering, store: TaskStore, now: datetime) -> dict[str, list[str]]:
-    """④⑤ 학생이 활동을 고르면 할 일을 만든다. 신청 자체는 학생이 한다."""
-    result = judge(student, snapshot, requirement_status(student, snapshot), offering, now)
-    return save(store, tasks_for_selection(student, offering, result, now))
+def select(
+    student: Student, snapshot: JumpSnapshot, offering: Offering, store: TaskStore, now: datetime, start: datetime | None = None,
+) -> dict[str, list[str]]:
+    """④⑤ 학생이 활동을 고르면 할 일을 만든다. 신청 자체는 학생이 한다. start는 하루만 가는 활동에서 고른 날(`Option.start`)."""
+    picked = pick_day(offering, start, now)
+    result = judge(student, snapshot, requirement_status(student, snapshot), on_day(offering, picked), now)
+    return save(store, tasks_for_selection(student, offering, result, now, picked))
 
 
 def _link(status: RequirementStatus, matches: list[MatchResult], offerings: list[Offering], tasks: list[Task]) -> None:

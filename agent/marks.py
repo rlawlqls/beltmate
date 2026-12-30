@@ -15,7 +15,7 @@ from .contracts import Button, CheckIn, JumpSnapshot, Mark, MarkStage, Offering,
 from .match import say_day, say_deadline, say_when
 from .next_action import apply_over, link_records
 from .rules import code_of
-from .tasks import REVIEW_DAYS, TaskStore, activity_end, task_key
+from .tasks import REVIEW_DAYS, TaskStore, activity_end, my_days, task_key
 
 _STAGES: list[MarkStage] = ["chosen", "applied", "attended", "claimed", "approved"]
 _APPLIED = {"SURVEY": "참여했어요", "CONTEST_JOIN": "제출했어요"}  # 나머지는 신청했어요
@@ -140,7 +140,7 @@ def carry(snapshot: JumpSnapshot, offerings: Sequence[Offering], tasks: Sequence
 
     offerings에는 latest를 거친 활동을 넣는다. 여러 번 불러도 같은 결과가 나온다.
     """
-    current = list({o.program_key: o for o in offerings if not o.cancelled}.values())
+    current = my_days({o.program_key: o for o in offerings if not o.cancelled}.values(), list(tasks))
     touched = {t.program_key for t in tasks if t.status == "done"}
     marks, notes = [], []
     if any(o.program_key in touched for o in current):
@@ -214,7 +214,7 @@ def _same(snapshot: JumpSnapshot, offering: Offering, used: set[str]) -> PointRe
 
 def check_ins(snapshot: JumpSnapshot, offerings: Sequence[Offering], tasks: Sequence[Task], now: datetime) -> list[CheckIn]:
     """고른 활동마다 지금 단계와 누를 버튼. 지금 답이 필요한 것부터 돌려준다. 포인트까지 확인된 활동은 뺀다."""
-    current = [o for o in offerings if not o.cancelled]
+    current = my_days((o for o in offerings if not o.cancelled), list(tasks))
     links, found = link_records(current, snapshot.points), []
     for offering in current:
         mine, record = _mine(offering, tasks), links.get(offering.program_key)

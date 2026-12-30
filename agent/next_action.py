@@ -12,7 +12,7 @@ from typing import NamedTuple
 from .contracts import JumpSnapshot, Model, Offering, PointRecord, RequirementStatus, Student, Task
 from .match import say_deadline
 from .rules import activities, belt_rule, code_of
-from .tasks import REVIEW_DAYS, activity_end, applied, by_program, point_task, task_key
+from .tasks import REVIEW_DAYS, activity_end, applied, by_program, my_days, point_task, task_key
 
 URGENT_DAYS = 7
 _POINTS_FILE = "POINTS"  # 승인내역 엑셀을 올리는 할 일의 키
@@ -54,7 +54,7 @@ class Following(NamedTuple):
 
 
 def following(tasks: list[Task], offerings: list[Offering], snapshot: JumpSnapshot, now: datetime) -> Following:
-    current = [o for o in offerings if not o.cancelled]
+    current = my_days((o for o in offerings if not o.cancelled), tasks)
     links = link_records(current, snapshot.points)
     mine = by_program(tasks)
     chosen = [o for o in current if o.program_key in mine]

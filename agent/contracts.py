@@ -434,6 +434,7 @@ class Task(Model):
     priority: int = 5
     source_url: str = ""
     done_at: KstDatetime | None = None  # 버튼을 누른 때. 그 뒤에 받은 엑셀인지 견준다.
+    picked_at: KstDatetime | None = None  # 여러 날 중 하루만 가는 활동에서 고른 날. 참여 할 일에만 적는다.
 
 
 ButtonAction = Literal["select", "dismiss", "open_notice", "applied", "attended", "claimed", "approved", "missed", "undo", "restore"]
@@ -443,6 +444,7 @@ class Button(Model):
     label: str
     action: ButtonAction
     offering_id: str | None = None
+    start: KstDatetime | None = None  # 하루만 가는 활동에서 이 버튼이 고르는 날
 
 
 class CheckIn(Model):
