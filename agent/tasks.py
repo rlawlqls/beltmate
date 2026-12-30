@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, time, timedelta
 from typing import Protocol
 
-from .contracts import MatchResult, Offering, Student, Task
-from .match import blockers
+from .contracts import MatchResult, Offering, Session, Student, Task
+from .match import blockers, session_end
 
 REVIEW_DAYS = 14  # 매뉴얼: 포인트는 신청 후 2주 안에 승인
 # 다시 계산해도 바꾸면 안 되는 값
@@ -56,6 +57,39 @@ def activity_end(offering: Offering) -> datetime | None:
     return None
 
 
+def begins(session: Session) -> datetime:
+    return datetime.combine(session.date, session.start or time(0))
+
+
+def on_day(offering: Offering, picked: datetime | None) -> Offering:
+    """여러 날 중 하루만 가는 활동을 고른 날만 남긴 활동으로 바꾼다. 어느 날인지 모르면 그대로 돌려준다."""
+    if picked is None or offering.attendance_rule != "choose_one":
+        return offering
+    same_day = [s for s in offering.sessions if s.date == picked.date()]
+    mine = [s for s in same_day if begins(s) == picked] or same_day  # 고른 뒤에 시각만 바뀌기도 한다.
+    if len(mine) != 1:
+        return offering
+    return offering.model_copy(update={"sessions": mine, "attendance_rule": "all"})
+
+
+def my_days(offerings: Iterable[Offering], tasks: list[Task]) -> list[Offering]:
+    """고른 활동은 고른 날만 남긴다. 일정, 겹침, 끝나는 때를 모두 그날로 계산하게 한다."""
+    picked = {key: next((t.picked_at for t in mine if t.picked_at), None) for key, mine in by_program(tasks).items()}
+    return [on_day(o, picked.get(o.program_key)) for o in offerings]
+
+
+def pick_day(offering: Offering, start: datetime | None, now: datetime) -> datetime | None:
+    """고른 날이 공지에 있는지 확인한다. 남은 날이 하루뿐이면 그날이다. 없는 날이면 ValueError를 낸다."""
+    if offering.attendance_rule != "choose_one":
+        return None
+    left = [begins(s) for s in offering.sessions if session_end(s) >= now]
+    if start is None:
+        return left[0] if len(left) == 1 else None
+    if start not in left:
+        raise ValueError("고르신 날짜를 공지에서 찾지 못했어요. 화면을 새로 고쳐 주세요.")
+    return start
+
+
 def by_program(tasks: list[Task]) -> dict[str, list[Task]]:
     """고른 활동마다 할 일을 모은다. 모두 취소했거나 참여를 취소한 활동은 뺀다."""
     groups: dict[str, list[Task]] = {}
@@ -78,11 +112,15 @@ def checked(mine: list[Task]) -> bool:
     return any(t.type == "check_point" and t.status != "todo" for t in mine)
 
 
-def tasks_for_selection(student: Student, offering: Offering, result: MatchResult, now: datetime) -> list[Task]:
-    """활동 하나를 고르면 신청 → 서류 → 참여 → 포인트 확인까지의 할 일을 만든다."""
+def tasks_for_selection(student: Student, offering: Offering, result: MatchResult, now: datetime, picked: datetime | None = None) -> list[Task]:
+    """활동 하나를 고르면 신청 → 서류 → 참여 → 포인트 확인까지의 할 일을 만든다. picked는 하루만 가는 활동에서 고른 날."""
     if result.verdict == "CLOSED":
         raise ValueError("취소된 활동입니다." if offering.cancelled else "신청이 끝난 활동입니다.")
+    offering = on_day(offering, picked)
     apply, *rest = path_tasks(student, offering, result, now)
+    for task in rest:
+        if task.type == "attend":
+            task.picked_at = picked
     # 고를 때 이미 있던 문제를 적어 두면 check_deadlines가 새로 생긴 문제만 알릴 수 있다.
     apply.reason = " ".join([apply.reason, *blockers(student, offering, now).values()])
     return [apply, *rest]
@@ -161,6 +199,16 @@ def point_task(student: Student, offering: Offering, now: datetime) -> Task:
     )
 
 
+def revive(store: TaskStore, student_id: str, program_key: str) -> list[str]:
+    """그만둔 활동을 다시 고르면 처음부터 다시 한다. 되살린 할 일의 키를 돌려준다."""
+    mine = [t for t in store.list_tasks(student_id) if t.program_key == program_key]
+    if by_program(mine):
+        return []
+    for task in mine:
+        store.upsert_task(task.model_copy(update={"status": "todo", "done_at": None}))
+    return [t.task_key for t in mine]
+
+
 def cancel_tasks(store: TaskStore, tasks: list[Task], reason: str) -> list[str]:
     """남은 할 일만 닫는다. 이미 끝낸 일은 기록으로 남긴다."""
     todo = [t for t in tasks if t.status == "todo"]
@@ -186,7 +234,7 @@ def save(store: TaskStore, tasks: list[Task]) -> dict[str, list[str]]:
             known[task.task_key] = task
             continue
         # 새 공지의 마감이 불확실하면 이미 확인된 날짜를 지우지 않는다.
-        values = task.model_dump(exclude=_KEEP | {f for f in ("open_at", "due_at") if getattr(task, f) is None})
+        values = task.model_dump(exclude=_KEEP | {f for f in ("open_at", "due_at", "picked_at") if getattr(task, f) is None})
         merged = old.model_copy(update=values)
         if old.status != "todo" or merged == old:
             changed["kept"].append(task.task_key)

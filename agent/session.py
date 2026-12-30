@@ -18,6 +18,7 @@ from .profile import QUESTIONS
 from .remember import remember
 from .runner import on_mark, on_select
 from .screen import Screen, Sheet, after_select, build
+from .tasks import my_days
 from .tools import MemoryServices
 
 _ACTIONS = ("applied", "attended", "claimed", "approved", "missed", "undo")
@@ -54,18 +55,22 @@ class Session:
 
     # 활동 버튼
 
-    def act(self, action: str, offering_id: str) -> Reply:
-        """누를 수 없는 때면 ValueError를 낸다. 그 말을 학생에게 그대로 보여준다."""
+    def act(self, action: str, offering_id: str, start: datetime | str | None = None) -> Reply:
+        """start는 고른 날짜 줄의 start. 누를 수 없는 때면 ValueError를 낸다. 그 말을 학생에게 그대로 보여준다."""
         offering = next((o for o in self.offerings if o.offering_id == offering_id), None)
         if offering is None:
             raise ValueError("활동을 찾지 못했어요. 화면을 새로 고쳐 주세요.")
         back = lambda label, value: Go(label=label, kind="undo", value=value)
         if action == "select":
-            run = on_select(self.student, self.snapshot, offering, self.services, self.now, known=self.offerings)
+            try:
+                start = datetime.fromisoformat(start) if isinstance(start, str) else start
+            except ValueError:
+                raise ValueError("날짜를 다시 확인해 주세요.") from None
+            run = on_select(self.student, self.snapshot, offering, self.services, self.now, known=self.offerings, start=start)
             if run.outcome == "closed":
                 raise ValueError(run.summary)
             self._forgive(offering)
-            return Reply(lines=["할 일에 넣어 뒀어요. 아직 신청된 것은 아니에요."], sheet=after_select(offering, self.now), undo=back("할 일에서 빼기", f"missed:{offering_id}"), screen=self.screen())
+            return Reply(lines=["할 일에 넣어 뒀어요. 아직 신청된 것은 아니에요."], sheet=after_select(my_days([offering], self.services.list_tasks(self.student.student_id))[0], self.now), undo=back("할 일에서 빼기", f"missed:{offering_id}"), screen=self.screen())
         if action == "dismiss":
             group = {o.program_key for o in self.offerings if o.notice_id == offering.notice_id}
             self._save(dismissed=[*self.student.dismissed, *sorted(group - set(self.student.dismissed))])

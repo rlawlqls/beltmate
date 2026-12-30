@@ -132,7 +132,7 @@ def _why(card: Card) -> Answer:
     for row in card.rows:
         if row.state == "clash":
             lines.append(f"{josa(_day(row), '은')} {row.note}")
-    pick = next((r for r in card.rows if r.offering_id == card.pick and r.state == "good"), None)
+    pick = next((r for r in card.rows if r.offering_id == card.pick and r.state == "good" and card.pick_start in (None, r.start)), None)
     if pick and len(card.rows) > 1:
         reason = card.why.split("? ", 1)[-1]
         lines.append(reason.replace("이 회차로", josa(pick.label, "으로")) if "이 회차" in reason or "취향" in reason else f"{josa(_day(pick), '은')} 비어 있어요. {reason}")

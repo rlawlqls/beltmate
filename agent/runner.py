@@ -31,7 +31,7 @@ from .next_action import URGENT_DAYS, Following, ask_applied, following, rejecti
 from .pipeline import Overview, find, history, latest, mark_repost, moved, named, order, overview, read, select, sibling
 from .requirements import requirement_status
 from .sources import Loader
-from .tasks import REVIEW_DAYS, activity_end, applied, by_program, cancel_tasks, checked, path_tasks, save, task_key
+from .tasks import REVIEW_DAYS, activity_end, applied, by_program, cancel_tasks, checked, my_days, path_tasks, revive, save, task_key
 from .tools import SPECS, Desk, Services, missing, next_by_rule
 
 MAX_CALLS = 12
@@ -233,9 +233,12 @@ def _stopped(offering: Offering, notice: Notice, result: Extraction) -> Offering
 
 
 def on_select(
-    student: Student, snapshot: JumpSnapshot, offering: Offering, services: Services, now: datetime, known: Sequence[Offering] = ()
+    student: Student, snapshot: JumpSnapshot, offering: Offering, services: Services, now: datetime, known: Sequence[Offering] = (),
+    start: datetime | None = None,
 ) -> AgentRun:
     """학생이 활동을 고르면 할 일과 캘린더 일정을 만든다. 신청은 학생이 한다.
+
+    여러 날 중 하루만 가는 활동이면 start에 고른 날(`Option.start`)을 넣는다. 넣지 않으면 활동 날짜는 일정에 넣지 않는다.
 
     known에 저장한 활동을 넣으면 이미 고른 활동과 시간이 겹치는지도 알려준다.
     """
@@ -243,8 +246,10 @@ def on_select(
     run = log.run
 
     def tasks():
-        changed = select(student, snapshot, offering, services, now)
+        changed = select(student, snapshot, offering, services, now, start)
         run.task_keys = changed["created"] + changed["updated"]
+        if again := revive(services, student.student_id, offering.program_key):  # 뺐던 활동을 다시 골랐다.
+            changed, run.task_keys = select(student, snapshot, offering, services, now, start), again
         text = f"새로 만듦 {len(changed['created'])}개, 고침 {len(changed['updated'])}개, 그대로 {len(changed['kept'])}개"
         return text, {}, "학생이 활동을 골랐습니다.", text, True
 
@@ -254,7 +259,8 @@ def on_select(
         run.outcome, run.summary = "closed", str(error)
         return log.close()
 
-    if keys := _calendar(student, offering, services):
+    offering = my_days([offering], services.list_tasks(student.student_id))[0]
+    if keys := _calendar(student, offering, services, before=1):
         run.event_keys = keys
         text = f"일정 {len(keys)}개"
         log.step("upsert_calendar_event", "code", lambda: (text, {}, "신청 마감과 활동 시간을 등록합니다.", text, True))
@@ -270,18 +276,19 @@ def on_mark(
     """학생이 버튼을 누르면 할 일을 고치고, 엑셀 없이 점수를 이어 계산한다. 누를 수 없는 때면 ValueError를 낸다."""
     log, current = _Log("task.marked", offering.offering_id, now), latest([*known, offering])
     offering = next((o for o in current if o.program_key == offering.program_key), offering)
+    mine = lambda: my_days([offering], services.list_tasks(student.student_id))[0]  # 고른 날만 남긴 활동
     see = lambda: carry(snapshot, current, services.list_tasks(student.student_id))
     before, tasks = requirement_status(student, see()), services.list_tasks(student.student_id)
     was = {t.task_key: t.status for t in tasks}
-    stage = press(student, offering, action, services, now)
+    stage = press(student, mine(), action, services, now)
     after, tasks = requirement_status(student, see()), services.list_tasks(student.student_id)
     if action == "missed":
         for key in [_event_key(student, offering, "deadline"), *(_event_key(student, offering, "session", n) for n in range(1, len(offering.sessions) + 1))]:
             services.delete_calendar_event(key)
     elif action == "undo" and stage in ("chosen", "applied"):
-        log.run.event_keys = _calendar(student, offering, services)
+        log.run.event_keys = _calendar(student, mine(), services)
     log.run.task_keys = [t.task_key for t in tasks if was.get(t.task_key) != t.status]
-    lines = say_pressed(offering, action, before, after, now)
+    lines = say_pressed(mine(), action, before, after, now)
     text = " ".join(lines)
     log.step("upsert_task", "code", lambda: (text, {}, "학생이 버튼을 눌렀습니다.", f"할 일 {len(log.run.task_keys)}개를 고침", True))
     log.run.outcome, log.run.summary = "ready", text
@@ -291,8 +298,9 @@ def on_mark(
 
 def _chosen(student: Student, services: Services, current: Sequence[Offering]) -> list[Offering]:
     """current는 latest를 거친 활동이다."""
-    mine = by_program(services.list_tasks(student.student_id))
-    return [o for o in current if o.program_key in mine and not o.cancelled]
+    tasks = services.list_tasks(student.student_id)
+    mine = by_program(tasks)
+    return my_days((o for o in current if o.program_key in mine and not o.cancelled), tasks)
 
 
 def on_sync(
@@ -546,12 +554,15 @@ def _follow(
     tasks, chosen = services.list_tasks(student.student_id), _chosen(student, services, known)
     told, reopened, covers = [], [], []
     for before, after, change in pairs:
+        if moved(before, after) and any(t.program_key == after.program_key and t.status != "cancelled" for t in tasks):
+            _ask_round(student, before, after, services, log)
+            continue
+        old, new = my_days([before, after], tasks)
+        if old is not before and new is not after:  # 고른 날에 생긴 변화만 알린다.
+            before, after, change = old, new, compare_offerings(old, new)
         was, now_is = (judge(student, snapshot, status, o, now) for o in (before, after))
         mine = [t for t in tasks if t.program_key == after.program_key]
         if any(t.status != "cancelled" for t in mine):
-            if moved(before, after):
-                _ask_round(student, before, after, services, log)
-                continue
             applied = any(t.type == "apply" and t.status == "done" for t in mine)
             _update(student, before, after, now_is, mine, services, now, log)
             found = for_chosen(change, after, was, now_is, applied, now)
@@ -641,10 +652,11 @@ def _calendar(student, offering: Offering, services, before: int = 0, deadline: 
     if deadline and closes.confirmed:
         add(_event_key(student, offering, "deadline"), f"[신청 마감] {offering.name}", closes.value - timedelta(minutes=30), closes.value)
     timed = [s for s in offering.sessions if s.start and s.end]
-    if sessions and timed and offering.sessions_state != "check" and offering.attendance_rule != "choose_one":
-        for number, s in enumerate(timed, 1):
+    if sessions and timed and offering.sessions_state != "check":
+        sure = timed if offering.attendance_rule != "choose_one" else []  # 어느 날에 갈지 모르면 넣지 않는다.
+        for number, s in enumerate(sure, 1):
             add(_event_key(student, offering, "session", number), offering.name, datetime.combine(s.date, s.start), datetime.combine(s.date, s.end))
-        for number in range(len(timed) + 1, before + 1):
+        for number in range(len(sure) + 1, before + 1):
             services.delete_calendar_event(_event_key(student, offering, "session", number))
     for event in events:
         services.upsert_calendar_event(event)

@@ -110,7 +110,7 @@ const tag = (c) => `<span class="tag ${c.quiet ? "n" : ""}">${esc(c.chip)}</span
 function chosen(c) {
   if (ui.picks[c.notice_id] !== undefined) return ui.picks[c.notice_id];
   if (!c.pick) { const open = c.rows.filter((r) => r.state === "good"); return open.length === 1 ? c.rows.indexOf(open[0]) : -1; }
-  const good = c.rows.findIndex((r) => r.offering_id === c.pick && r.state === "good");
+  const good = c.rows.findIndex((r) => r.offering_id === c.pick && r.state === "good" && (!c.pick_start || r.start === c.pick_start));
   return good >= 0 ? good : c.rows.findIndex((r) => r.offering_id === c.pick);
 }
 
@@ -143,7 +143,7 @@ function buttons(c, size = "") {
   if (back) return `<button class="btn t ${size}" data-do="act" data-action="restore" data-id="${esc(back.offering_id)}">되돌리기</button>`;
   const drop = c.buttons.find((b) => b.action === "dismiss");
   if (c.quiet || !drop) return "";
-  const main = row?.button ? `<button class="btn ${size}" data-do="act" data-action="select" data-id="${esc(row.offering_id)}">${esc(row.button)}</button>` : `<button class="btn ${size}" disabled>하나를 골라 주세요</button>`;
+  const main = row?.button ? `<button class="btn ${size}" data-do="act" data-action="select" data-id="${esc(row.offering_id)}" data-start="${esc(row.start)}">${esc(row.button)}</button>` : `<button class="btn ${size}" disabled>하나를 골라 주세요</button>`;
   return `${main}<button class="btn q ${size}" data-do="act" data-action="dismiss" data-id="${esc(drop.offering_id)}">관심 없어요</button>`;
 }
 
@@ -339,8 +339,8 @@ function openSheet(sheet) {
 
 const closeAll = () => document.querySelectorAll("dialog[open]").forEach((d) => d.close());
 
-async function act(action, id) {
-  const reply = await send("/api/act", { action, offering_id: id });
+async function act(action, id, start) {
+  const reply = await send("/api/act", { action, offering_id: id, start });
   if (ui.view === "acts" && action === "select") go("acts", "going");
   take(reply, Boolean(reply.sheet));
   if (reply.sheet) openSheet(reply.sheet);
@@ -354,7 +354,7 @@ const DO = {
   day: (d) => { ui.day = ui.day === d.value ? null : d.value; draw(); },
   month: (d) => { const [y, m] = ui.month.split("-").map(Number); ui.month = iso(new Date(y, m - 1 + Number(d.value), 1)).slice(0, 7); ui.day = null; draw(); },
   toggle: (d, el) => el.setAttribute("aria-pressed", el.getAttribute("aria-pressed") !== "true"),
-  act: (d) => run(() => act(d.action, d.id)),
+  act: (d) => run(() => act(d.action, d.id, d.start)),
   ask: (d) => run(() => ask(d.value)),
   undo: (d) => run(async () => { closeAll(); $("toast").classList.remove("on"); if (d.value === "memory") { const last = ui.chat.at(-1)?.a; if (last) last.gone = true; take(await send("/api/undo", {})); } else await act(...d.value.split(/:(.*)/s)); }),
   follow: (d) => { if (d.kind === "ask") return DO.ask(d); if (d.kind === "undo") return DO.undo(d); if (d.kind === "card") return go("acts", d.value); if (d.value === "me") return openMe(); const [view, tab] = d.value.split(":"); go(view, { rest: "rest", going: "going" }[tab]); },

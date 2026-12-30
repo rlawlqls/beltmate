@@ -83,7 +83,7 @@ class Room:
     def _reply(self, path: str, body: dict, text: Callable[[str], str]) -> Reply:
         s = self.now
         if path == "/api/act":
-            return s.act(text("action"), text("offering_id"))
+            return s.act(text("action"), text("offering_id"), text("start") or None)
         if path == "/api/ask":
             return s.ask(text("text"))
         if path == "/api/undo":

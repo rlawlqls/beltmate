@@ -69,11 +69,11 @@ def follow(
     while True:
         result = overview(student, snapshot, list(offerings), services, now)
         say(f"\n{'─' * 50}\n{say_when(now)}\n" + "\n".join(say_score(result.status)))
-        choices: list[tuple[str, Offering]] = []
+        choices: list[tuple[str, Offering, datetime | None]] = []
         by_id = {o.offering_id: o for o in offerings}
 
-        def button(label: str, action: str, offering_id: str) -> str:
-            choices.append((action, by_id[offering_id]))
+        def button(label: str, action: str, offering_id: str, start: datetime | None = None) -> str:
+            choices.append((action, by_id[offering_id], start))
             return f"{len(choices)}) {label}"
 
         if rows := [*result.check_ins, *([undo] if undo else [])]:
@@ -93,7 +93,7 @@ def follow(
             say("\n새로 고를 수 있는 활동")
         for message in messages:
             say(f"  [{message.label}] {message.name}\n      {message.lines[1]}\n      "
-                + "  ".join(button(b.label, b.action, b.offering_id) for b in message.buttons if b.action == "select"))
+                + "  ".join(button(b.label, b.action, b.offering_id, b.start) for b in message.buttons if b.action == "select"))
         turn = _turn(student, snapshot, offerings, services, now, choices, ask, say)
         if turn is None:
             return
@@ -115,11 +115,11 @@ def _turn(student, snapshot, offerings, services, now: datetime, choices, ask, s
         if not text.isdigit() or not 1 <= int(text) <= len(choices):
             say("앞에 적힌 번호나 2027-01-20 같은 날짜를 적어 주세요.")
             continue
-        action, offering = choices[int(text) - 1]
+        action, offering, start = choices[int(text) - 1]
         gone = None
         try:
             if action == "select":
-                on_select(student, snapshot, offering, services, now, known=offerings)
+                on_select(student, snapshot, offering, services, now, known=offerings, start=start)
                 say(f"\n비서: '{offering.name}' 활동을 할 일에 넣어 뒀어요. 아직 신청된 것은 아니에요. 공지에서 직접 신청한 뒤 눌러 주세요.")
             else:
                 said, _ = on_mark(student, snapshot, offering, action, services, now, known=offerings)

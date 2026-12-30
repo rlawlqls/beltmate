@@ -17,7 +17,7 @@ from .next_action import Change
 from .pipeline import latest, overview
 from .plan import Plan, make_plan
 from .rules import activity_name, belt_rule, belts_before, code_of
-from .tasks import TaskStore
+from .tasks import TaskStore, my_days
 
 _FIRST, _LAST = 9, 18  # 날짜 막대의 기본 시간
 _CHIPS = {"required": "필수", "elective": "선택", "total": "포인트"}
@@ -70,6 +70,7 @@ class Card(Model):
     rows: list[Row] = []
     hours: tuple[int, int] = (_FIRST, _LAST)
     pick: str | None = None
+    pick_start: KstDatetime | None = None  # 권하는 날. 날짜 줄의 start와 견준다.
     same: bool = True  # 같은 활동의 여러 날짜인지. 아니면 서로 다른 활동이다.
     reasons: list[Reason] = []
     quotes: list[Quote] = []
@@ -160,7 +161,7 @@ def build(
     previous: JumpSnapshot | None = None, point_deadline: datetime | None = None,
 ) -> Screen:
     """checked는 확인한 공지 수. 활동이 없는 안내 공지까지 센 값을 넣는다."""
-    current = latest(list(offerings))
+    current = my_days(latest(list(offerings)), store.list_tasks(student.student_id))
     view = overview(student, snapshot, current, store, now, previous, point_deadline)
     plan = make_plan(student, snapshot, view, current, now, point_deadline)
     status, by_id = view.status, {o.offering_id: o for o in current}
@@ -231,7 +232,7 @@ def josa(word: str, particle: str) -> str:
 
 
 def _card(student: Student, status: RequirementStatus, message: Message, by_id: dict[str, Offering], results: dict[str, MatchResult], now: datetime) -> Card:
-    best = next((o for o in message.options if o.offering_id == message.pick), None) or next((o for o in message.options if o.state in ("good", "check")), message.options[0])
+    best = next((o for o in message.options if o.offering_id == message.pick and o.start == message.pick_start), None) or next((o for o in message.options if o.state in ("good", "check")), message.options[0])
     offering, result = by_id[best.offering_id], results[best.offering_id]
     same = len({core(by_id[o.offering_id].name) for o in message.options}) == 1
     rows = [_row(student, option, by_id[option.offering_id]) for option in message.options]
@@ -252,7 +253,7 @@ def _card(student: Student, status: RequirementStatus, message: Message, by_id: 
         notes=[n for n in said if n not in line], hint=_hint(message, best, rows), rows=rows,
         hours=(int(min([_FIRST, *(s.start for s in spans if s in [r.mine for r in rows])])), int(max([_LAST, *(-(-s.end // 1) for s in spans if s in [r.mine for r in rows])]))),
         pick=message.pick or (best.offering_id if len({o.offering_id for o in message.options}) == 1 and not message.quiet else None),
-        same=same, reasons=_reasons(student, status, offering, result, best), quotes=_quotes(offering), buttons=message.buttons,
+        pick_start=message.pick_start, same=same, reasons=_reasons(student, status, offering, result, best), quotes=_quotes(offering), buttons=message.buttons,
         quiet=message.quiet, dismissed=message.dismissed, source_url=message.source_url,
     )
 
@@ -313,9 +314,12 @@ def _short(option: Option) -> str:
 def _press(row: Row, same: bool, many: bool, apart: bool) -> str:
     if row.state in ("closed", "no"):
         return ""
-    if not many or not apart:  # 하루를 골라 가는 활동은 날짜를 따로 저장하지 않는다.
+    if not many:
         return "할게요"
-    return ("그래도 " if row.state == "clash" else "") + (f"{josa(row.label, '으로')} 할게요" if same else f"{row.label} 할게요")
+    still = "그래도 " if row.state == "clash" else ""
+    if not apart:  # 여러 날 중 하루만 가는 활동
+        return f"{still}{row.label}에 할게요"
+    return still + (f"{josa(row.label, '으로')} 할게요" if same else f"{row.label} 할게요")
 
 
 def _hour(clock: time) -> float:
@@ -439,7 +443,8 @@ def _entries(student: Student, picked: list[Offering], going: list[CheckIn], lou
     for o in picked:
         if stage[o.program_key] == "chosen" and o.apply_close_at.confirmed:
             rows.append(Entry(day=o.apply_close_at.value.date(), clock=_clock(o.apply_close_at.value), title=f"{o.name} 신청 마감", kind="deadline", source_url=o.source_url))
-        if o.sessions_state != "check":
+        # 하루만 가는데 어느 날인지 모르면 넣지 않는다.
+        if o.sessions_state != "check" and not (o.attendance_rule == "choose_one" and len(o.sessions) > 1):
             rows += [Entry(day=s.date, clock=_span(s.start, s.end), title=o.name, kind="belt", source_url=o.source_url) for s in o.sessions]
     for number, e in enumerate(student.events):
         rows.append(Entry(day=e.start.date(), clock=f"{e.start:%H:%M}~{e.end:%H:%M}", title=e.label or "일정", kind="mine", number=number))

@@ -166,7 +166,7 @@ from agent.runner import on_notice, on_select
 run = on_notice(notice, [(student, snapshot), ...], services, now, load=load, model=model_from_env(), known=offerings)
 run.offerings   # 저장할 활동
 run.steps       # 화면에 보여줄 활동 기록
-on_select(student, snapshot, offering, services, now, known=offerings)   # select 대신 쓰면 캘린더 일정까지 저장하고, 고른 활동끼리 겹치는지 알려줌
+on_select(student, snapshot, offering, services, now, known=offerings, start=고른_날)   # select 대신 쓰면 캘린더 일정까지 저장하고, 고른 활동끼리 겹치는지 알려줌
 ```
 
 공지가 바뀌거나 시간이 지났을 때는 아래 함수를 부릅니다. 바뀐 활동의 할 일과 일정을 고치고, 관련 있는 학생에게만 알립니다.
@@ -194,6 +194,8 @@ on_select(student, snapshot, offering, services, now, known=offerings)   # selec
 - 할 일은 `task_key`로 구분합니다. 같은 값이면 새로 만들지 않고 갱신하며, 학생이 완료하거나 취소한 할 일은 바꾸지 않습니다.
 - `JumpExcelError`의 메시지는 학생에게 그대로 보여줘도 됩니다.
 - 화면에서 점수를 다시 계산하지 않습니다.
+- 여러 날 중 하루만 가는 활동(`attendance_rule`이 `choose_one`)은 날짜 카드마다 `offering_id`가 같습니다. 고른 카드의 `Option.start`(버튼은 `Button.start`)를 `on_select`나 `select`의 `start`에 넣으세요. 고른 날은 참여 할 일의 `Task.picked_at`에 저장하고, 일정과 캘린더, 겹침 확인, "다녀오셨나요?"가 모두 그날을 따릅니다. 넣지 않으면 어느 날인지 모르는 것으로 보고 활동 날짜를 일정에 넣지 않습니다.
+- 권하는 날은 `Message.pick`과 `Message.pick_start`를 함께 견주어 찾습니다.
 
 학생이 고른 활동의 버튼은 `screen.check_ins`에 있습니다. 답이 필요한 것(`ask`가 참)부터 들어 있으니 `text`와 `buttons`를 그대로 그리고, 누르면 `on_mark`를 부릅니다.
 
@@ -230,7 +232,7 @@ from agent.session import Session
 
 s = Session(이름, student, snapshot, offerings, services, now, checked=확인한_공지_수, keep=저장할_함수)
 s.screen()                          # 화면 자료(Screen)
-s.act("select", offering_id)        # 버튼. select, dismiss, restore와 위 표의 action
+s.act("select", offering_id, start) # 버튼. select, dismiss, restore와 위 표의 action
 s.ask("뭐가 남았어?")                  # 질문에 답하거나, 말한 일정과 취향을 기억
 s.edit({"grade": 4})                # 내 정보
 s.add_event({"start": "2027-01-08T09:00", "end": "2027-01-08T12:00", "label": "치과"})

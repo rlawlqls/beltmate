@@ -51,6 +51,7 @@ class Message(Model):
     lines: list[str]  # 앞의 두 줄은 무슨 공지이고 나에게 어떤 뜻인지
     options: list[Option] = []
     pick: str | None = None  # 권하는 offering_id
+    pick_start: KstDatetime | None = None  # 권하는 날. 하루만 가는 활동은 날짜마다 offering_id가 같다.
     buttons: list[Button] = []
     source_url: str = ""
     dismissed: bool = False  # 관심 없다고 한 공지
@@ -136,7 +137,7 @@ def _message(student: Student, status: RequirementStatus, rows: list[Row], now: 
     name = _title(shown, rounds)
     lines = [f"{offering.organizer}에서 '{name}' 공지를 올렸어요." if offering.organizer else f"'{name}' 공지가 올라왔어요."]
     lines.append(_meaning(status, offering, result))
-    pick, buttons = None, []
+    best, buttons = None, []
     if picked:
         lines.append("이미 고르신 활동이에요.")
     elif gone:
@@ -152,20 +153,20 @@ def _message(student: Student, status: RequirementStatus, rows: list[Row], now: 
         same = rounds or len(shown) == 1
         if hidden := len(rows) - len(shown):
             lines.append(f"이 공지의 다른 {hidden}개는 신청이 끝났거나 지금 필요하지 않아서 뺐어요.")
-        pick, why = _pick(student, options, same, prefer)
+        best, why = _pick(student, options, same, prefer)
         lines += why
-        if pick:
-            offering, result = next(r for r in rows if r[0].offering_id == pick)
+        if best:
+            offering, result = next(r for r in rows if r[0].offering_id == best.offering_id)
         lines += _applying(offering, result, now)
         if asks := [c for c in result.to_confirm if not c.startswith(("입력한 일정이 없어", _LIMIT.strip()))][:2]:
             lines.append(f"확인할 것: {' '.join(asks)}")
         lines += [w for w in result.warnings if not w.startswith("선착순")]
         if limits := ", ".join(c.removeprefix(_LIMIT) for c in result.to_confirm if c.startswith(_LIMIT)):
             lines.append(f"신청 조건이 있어요. 해당하시는지 먼저 봐 주세요: {limits[:80]}{'…' if len(limits) > 80 else ''}")
-        buttons = _buttons(options, pick, same)
+        buttons = _buttons(options, best, same)
     return Message(
         notice_id=offering.notice_id, student_id=student.student_id, role=result.role, label=LABELS[result.role], quiet=quiet,
-        name=name, lines=lines, options=options, pick=pick, source_url=offering.source_url, dismissed=gone,
+        name=name, lines=lines, options=options, pick=best and best.offering_id, pick_start=best and best.start, source_url=offering.source_url, dismissed=gone,
         buttons=[*buttons, Button(label="공지 보기", action="open_notice")],
     )
 
@@ -262,7 +263,7 @@ def _state(student: Student, sessions: list[Session], offering: Offering) -> dic
     return dict(state="good", note="비어 있는 시간이에요." if _has_schedule(student) else "")
 
 
-def _pick(student: Student, options: list[Option], same: bool, prefer: Mapping[str, str]) -> tuple[str | None, list[str]]:
+def _pick(student: Student, options: list[Option], same: bool, prefer: Mapping[str, str]) -> tuple[Option | None, list[str]]:
     """되는 회차 가운데 하나를 권한다. 일정을 모르면 고르지 않고 물어본다."""
     if len(options) < 2:
         when, state = options[0].when, options[0].state
@@ -278,13 +279,13 @@ def _pick(student: Student, options: list[Option], same: bool, prefer: Mapping[s
         return None, ["시간표를 알려 주시면 되는 회차를 골라 드릴게요."]
     best = min(good, key=lambda o: (_dislike(student, o), o.start or datetime.max))
     if len(good) == 1:
-        return best.offering_id, [f"{best.label} 어떠세요? 시간이 되는 회차가 이것뿐이에요."]
-    if planned := next((o for o in good if o.offering_id in prefer), None):
-        return planned.offering_id, [f"{planned.label} 어떠세요? {prefer[planned.offering_id]}"]
+        return best, [f"{best.label} 어떠세요? 시간이 되는 회차가 이것뿐이에요."]
+    if planned := min((o for o in good if o.offering_id in prefer), key=lambda o: _dislike(student, o), default=None):
+        return planned, [f"{planned.label} 어떠세요? {prefer[planned.offering_id]}"]
     others = [o for o in good if o is not best]
     if _dislike(student, best) < min(_dislike(student, o) for o in others):
-        return best.offering_id, [f"{best.label} 어떠세요? 말씀하신 취향({_likes(student)})에 맞춰 골랐어요."]
-    return best.offering_id, [f"{best.label} 어떠세요? 시간이 되는 회차 중 가장 빨라요."]
+        return best, [f"{best.label} 어떠세요? 말씀하신 취향({_likes(student)})에 맞춰 골랐어요."]
+    return best, [f"{best.label} 어떠세요? 시간이 되는 회차 중 가장 빨라요."]
 
 
 def _dislike(student: Student, option: Option) -> int:
@@ -317,11 +318,13 @@ def _applying(offering: Offering, result: MatchResult, now: datetime) -> list[st
     return lines
 
 
-def _buttons(options: list[Option], pick: str | None, same: bool) -> list[Button]:
-    able = sorted((o for o in options if o.state in ("good", "check")), key=lambda o: o.offering_id != pick)
-    able = list({o.offering_id: o for o in reversed(able)}.values())[::-1]  # 활동 하나에 버튼 하나
+def _buttons(options: list[Option], best: Option | None, same: bool) -> list[Button]:
+    able = sorted((o for o in options if o.state in ("good", "check")), key=lambda o: o != best)
     many = len(options) > 1
-    buttons = [Button(label=f"{o.label}{'로' if same else ''} 할게요" if many else "할게요", action="select", offering_id=o.offering_id) for o in able[:4]]
+    buttons = [
+        Button(label=f"{o.label}{'로' if same else ''} 할게요" if many else "할게요", action="select", offering_id=o.offering_id, start=o.start)
+        for o in able[:4]
+    ]
     return [*buttons, Button(label="관심 없어요", action="dismiss", offering_id=options[0].offering_id)]
 
 
