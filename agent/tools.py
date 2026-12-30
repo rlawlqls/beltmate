@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Literal, Protocol
@@ -34,6 +35,9 @@ class Services(TaskStore, Protocol):
 
     def upsert_calendar_event(self, event: CalendarEvent) -> None: ...
 
+    def delete_calendar_event(self, event_key: str) -> None:
+        """없는 event_key면 아무것도 하지 않는다."""
+
     def send_notification(self, notification: Notification) -> bool:
         """이미 보낸 notify_key면 보내지 않고 False."""
 
@@ -53,6 +57,9 @@ class MemoryServices(MemoryStore):
 
     def upsert_calendar_event(self, event: CalendarEvent) -> None:
         self.events[event.event_key] = event
+
+    def delete_calendar_event(self, event_key: str) -> None:
+        self.events.pop(event_key, None)
 
     def send_notification(self, notification: Notification) -> bool:
         if notification.notify_key in self.sent:
@@ -144,8 +151,10 @@ class Desk:
 
     def __init__(
         self, notice: Notice, people: list[tuple[Student, JumpSnapshot]], services: Services, now: datetime,
-        load: Loader | None = None, model: NoticeModel | None = None,
+        load: Loader | None = None, model: NoticeModel | None = None, followed: Collection[str] = (),
     ) -> None:
+        """followed는 학생이 이미 고른 활동의 program_key. 재공지면 바뀐 서류까지 끝까지 읽는다."""
+        self.followed = followed
         self.people, self.services, self.now, self.load, self.model = people, services, now, load, model
         self.found: dict[str, Notice] = {}
         self.searched = self.moved = self.done = False
@@ -317,7 +326,8 @@ class Desk:
             raise Refused("check_students로 학생과 비교한 뒤에 끝낼 수 있습니다.")
         elif self.worth_reading():
             names = ", ".join(m.name for m in self.unread[:MAX_ATTACHMENTS])
-            raise Refused(f"아직 모르는 정보가 있고 읽지 않은 자료가 남았습니다: {names}")
+            why = "학생이 고른 활동의 재공지라 바뀐 내용을 모두 봐야 합니다" if not any(map(missing, offerings)) else "아직 모르는 정보가 있습니다"
+            raise Refused(f"{why}. 읽지 않은 자료: {names}")
         self.done = True
         return "끝냈습니다.", "조사 끝"
 
@@ -325,6 +335,8 @@ class Desk:
         """더 읽으면 판단이 달라질 수 있는지. 아무에게도 맞지 않는 활동이면 더 읽지 않는다."""
         if not self.unread or not self.extraction:
             return False
+        if any(o.program_key in self.followed for o in self.extraction.offerings):
+            return True
         unsure = {o.offering_id: o for o in self.extraction.offerings if missing(o)}
         if not self.people:
             return bool(unsure)
@@ -348,6 +360,8 @@ _CHECK = {"requirement": "인정되는 항목이나 점수", "eligibility": "신
 
 def missing(offering: Offering) -> list[str]:
     """추천하려면 있어야 하는데 확정하지 못한 정보."""
+    if offering.cancelled:
+        return []
     survey = offering.kind == "survey"
     found = {
         "신청 마감": offering.apply_close_at.confirmed or offering.closed,
@@ -395,7 +409,7 @@ def next_by_rule(desk: Desk) -> tuple[str, dict]:
     if desk.unread and (untouched or hidden or desk.checked is not None and desk.worth_reading()):
         item = min(desk.unread, key=lambda m: bool(_FORM.search(m.name)))
         lacks = sorted({name for o in desk.extraction.offerings for name in missing(o)}) if desk.extraction else []
-        why = "본문이 비어 있습니다." if untouched else f"{', '.join(lacks)} 정보를 찾지 못했습니다." if lacks else "활동 안내가 다른 자료에 있는지 확인합니다."
+        why = "본문이 비어 있습니다." if untouched else f"{', '.join(lacks)} 정보를 찾지 못했습니다." if lacks else "활동 안내가 다른 자료에 있는지 확인합니다." if hidden else "학생이 고른 활동의 재공지라 바뀐 내용을 모두 확인합니다."
         return f"read_{item.kind}", {"number": item.number, "why": why}
     if desk.extraction is None:
         return "extract_notice", {"why": "읽은 글에서 신청 정보를 뽑습니다."}

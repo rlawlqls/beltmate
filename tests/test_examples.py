@@ -17,12 +17,13 @@ def test_example_students_match_the_contract():
         Student(**data["student"]), JumpSnapshot(**data["snapshot"])
 
 
-def test_agent_runs_both_scenarios():
+def test_agent_runs_every_scenario():
     env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
     done = subprocess.run([sys.executable, "-m", "agent", "run"], cwd=ROOT, env=env, capture_output=True, timeout=60)
     text = done.stdout.decode("utf-8")
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
-    assert "일정 5개" in text and "첨부 읽기 - 큰사람포인트 정보를 찾지 못했습니다." in text
+    assert "일정 6개" in text and "첨부 읽기 - 큰사람포인트 정보를 찾지 못했습니다." in text
+    assert "12월 27일(일)에서 1월 3일(일)로 늦춰졌습니다." in text and "내 일정과 겹칩니다: 1/8(금) 아르바이트." in text
 
 
 def test_demo_runs():

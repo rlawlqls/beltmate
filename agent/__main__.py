@@ -13,13 +13,13 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from .contracts import AgentRun, JumpSnapshot, Notice, RequirementStatus, Student
+from .contracts import AgentRun, EventEntry, JumpSnapshot, Notice, RequirementStatus, Student
 from .fetch import load
 from .jump_excel import JumpExcelError, build_snapshot
 from .llm import load_env, model_from_env
 from .pipeline import Overview, overview, read_notices, select
 from .requirements import requirement_status
-from .runner import on_notice, on_select
+from .runner import on_change, on_notice, on_select
 from .tasks import MemoryStore
 from .tools import MemoryServices
 
@@ -89,7 +89,7 @@ def demo(now: datetime) -> None:
 
 TOOLS = {
     "read_poster": "포스터 읽기", "read_attachment": "첨부 읽기", "search_notices": "공지 검색", "open_notice": "찾은 공지 열기",
-    "extract_notice": "신청 정보 뽑기", "check_students": "학생과 비교", "finish": "조사 끝내기",
+    "extract_notice": "신청 정보 뽑기", "compare_offering": "바뀐 점 찾기", "check_students": "학생과 비교", "finish": "조사 끝내기",
     "send_notification": "알림 보내기", "upsert_task": "할 일 저장", "upsert_calendar_event": "캘린더 저장",
 }
 DECIDED = {"model": "AI", "rules": "규칙", "code": "코드"}
@@ -105,7 +105,7 @@ def show_run(run: AgentRun) -> None:
 
 
 def run_agent(now: datetime, live: bool) -> None:
-    """설계 문서 9-1의 두 상황을 처음부터 끝까지 실행한다."""
+    """설계 문서 9-1의 두 상황과 공지가 바뀐 두 상황을 처음부터 끝까지 실행한다."""
     model = model_from_env()
     board = [Notice(**row) for row in _example("notices", "notices.json")]
     people = [(Student(**d["student"]), JumpSnapshot(**d["snapshot"])) for d in (_example("students", n) for n in ("ga.json", "na.json"))]
@@ -131,6 +131,28 @@ def run_agent(now: datetime, live: bool) -> None:
         print("  (포스터와 첨부의 글은 미리 옮겨 둔 예시입니다. --live를 붙이면 학교 서버에서 받아 직접 읽습니다.)")
     show_run(on_notice(contest, people, services, now, load, model))
 
+    print("\n[상황 3] 신청이 끝난 활동이 접수 기간을 늘려 새 글로 올라왔습니다.")
+    old, new = (Notice(**row) for row in _example("notices", "extension.json"))
+    earlier = datetime(2026, 12, 22, 9)
+    before = on_notice(old, people, services, earlier, load, model).offerings
+    print("  (12월 22일에 학생 가가 이 활동을 골라 두었습니다.)")
+    on_select(*people[0], before[0], services, earlier)
+    show_run(on_notice(new, people, services, now, load, model, known=before))
+    _show_sent(services)
+
+    print("\n[상황 4] 학생 나가 고른 취업실전3의 수업 시간이 바뀌었습니다. (가상으로 고친 공지)")
+    course = next(n for n in board if n.notice_id == "221621")
+    edited = course.model_copy(update={"body_text": course.body_text.replace("7, 8, 9교시\n(15:00-18:00)", "5, 6, 7교시\n(13:00-16:00)")})
+    student, snapshot = people[1]
+    busy = EventEntry(start=datetime(2027, 1, 8, 13), end=datetime(2027, 1, 8, 15), label="아르바이트")
+    show_run(on_change(edited, first.offerings, [(student.model_copy(update={"events": [busy]}), snapshot)], services, now, load, model))
+    _show_sent(services)
+
+
+def _show_sent(services: MemoryServices) -> None:
+    note = list(services.sent.values())[-1]
+    print(f"  보낸 알림: {note.title}\n       {note.body}")
+
 
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
@@ -139,7 +161,7 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     show = commands.add_parser("demo", help="예시 공지와 가상 학생으로 ①~④를 실행")
     show.add_argument("--now", type=datetime.fromisoformat, default=datetime(2026, 12, 30, 15))
-    agent = commands.add_parser("run", help="M6 에이전트를 두 가지 상황에서 실행")
+    agent = commands.add_parser("run", help="에이전트를 네 가지 상황에서 실행")
     agent.add_argument("--now", type=datetime.fromisoformat, default=datetime(2026, 12, 30, 15))
     agent.add_argument("--live", action="store_true", help="포스터와 첨부를 학교 서버에서 받아 읽기")
     read = commands.add_parser("status", help="JUMP 엑셀로 남은 요건 보기")
