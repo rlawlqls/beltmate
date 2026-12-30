@@ -72,3 +72,6 @@ coverage/
 Thumbs.db
 desktop.ini
 ~$*
+
+# 개발 로그: 내 컴퓨터에만 둔다
+/devlog.md

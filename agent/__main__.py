@@ -27,7 +27,7 @@ from .assistant import LABELS, briefing, tell
 from .contracts import AgentRun, EventEntry, JumpSnapshot, Notice, Offering, Preference, RequirementStatus, Student
 from .fetch import FetchError, load
 from .follow import SAVED, FileServices, follow, say_score
-from .jump_excel import JumpExcelError, build_snapshot
+from .jump_excel import Excel, JumpExcelError, build_snapshot, snapshot_of
 from .llm import ModelError, load_env, model_from_env
 from .notice_page import notice_url, open_notice
 from .pipeline import Overview, latest, overview, read_notices, select
@@ -228,9 +228,12 @@ def _mine(now: datetime) -> tuple[Student, JumpSnapshot] | None:
     student, files = saved.student, [Path(f) for f in saved.files]
     if not files:
         return student, JumpSnapshot(synced_at=now, origin="manual", current_belt=student.current_belt)
-    # 엑셀을 언제 받았는지 알아야 그 뒤에 누른 버튼만 더한다.
-    made = min(datetime.fromtimestamp(f.stat().st_mtime).replace(microsecond=0) for f in files)
-    return student, build_snapshot([f.read_bytes() for f in files], min(made, now), student.current_belt)
+    return student, snapshot_of(_excels(files, now), student.current_belt)
+
+
+def _excels(files: list[Path], now: datetime) -> list[Excel]:
+    """저장한 엑셀. 언제 받았는지 알아야 그 뒤에 누른 버튼만 더한다."""
+    return [Excel(f.read_bytes(), min(datetime.fromtimestamp(f.stat().st_mtime).replace(microsecond=0), now)) for f in files]
 
 
 def _plan(args: argparse.Namespace) -> int:
@@ -252,7 +255,7 @@ def _web(args: argparse.Namespace) -> int:
     notices, offerings = _example_notices()
     common = dict(offerings=offerings, now=args.now, checked=len(notices))
 
-    def keep(student: Student, files: list[bytes] | None) -> None:
+    def keep(student: Student, files: list[Excel] | None) -> None:
         before = read_profile()
         paths = save_excel(PROFILE.with_name("excel"), files) if files else before.files if before else []
         write_profile(Saved(student=student, files=paths))
@@ -267,7 +270,7 @@ def _web(args: argparse.Namespace) -> int:
         data = _example("students", f"{key}.json")
         sessions[key] = Session(data["label"], Student(**data["student"]), JumpSnapshot(**data["snapshot"]), services=MemoryServices(), **common)
     if mine := _mine(args.now):
-        sessions["me"] = Session("내 정보", *mine, services=FileServices(SAVED), keep=keep, **common)
+        sessions["me"] = Session("내 정보", *mine, services=FileServices(SAVED), keep=keep, files=_excels([Path(f) for f in read_profile().files], args.now), **common)
     server = make_server(Room(sessions, "me" if mine and not args.example else "da", begin), args.port)
     url = f"http://localhost:{server.server_address[1]}"
     print(f"비서 화면을 열었습니다: {url}\n공지는 예시입니다. 이 컴퓨터에서만 볼 수 있어요. 끝내려면 Ctrl+C를 누르세요.", flush=True)

@@ -9,7 +9,9 @@ import hashlib
 import io
 import re
 import zipfile
+from collections.abc import Sequence
 from datetime import date, datetime
+from typing import NamedTuple
 from xml.etree import ElementTree
 
 from .contracts import BeltItem, BeltItemDetail, CurrentBelt, JumpSnapshot, PointRecord
@@ -190,6 +192,30 @@ def build_snapshot(
         points_loaded=points is not None,
         belt_items=belt_items,
     )
+
+
+class Excel(NamedTuple):
+    """받아 둔 엑셀 하나."""
+
+    data: bytes
+    at: datetime  # 학생이 올린 때
+
+
+def kind_of(data: bytes) -> str:
+    """승인내역이면 points, 이수현황이면 벨트 이름."""
+    rows = read_rows(data)
+    return "points" if detect(rows) == "points" else parse_belt(rows)[0].belt
+
+
+def merge_files(old: Sequence[Excel], new: Sequence[Excel]) -> list[Excel]:
+    """같은 종류만 새것으로 바꾼다. 하나씩 올려도 먼저 올린 다른 종류가 지워지지 않는다."""
+    return list({kind_of(f.data): f for f in [*old, *new]}.values())
+
+
+def snapshot_of(files: Sequence[Excel], current_belt: CurrentBelt | None = None) -> JumpSnapshot:
+    """따로 올린 엑셀을 함께 읽는다. 점수는 승인내역을 따르므로 언제 자료인지도 승인내역이 있으면 그 파일로 정한다."""
+    points = [f.at for f in files if kind_of(f.data) == "points"]
+    return build_snapshot([f.data for f in files], min(points or [f.at for f in files]), current_belt)
 
 
 def _books(items: list[BeltItem]) -> int:

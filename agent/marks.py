@@ -240,6 +240,7 @@ def dropped(offering: Offering) -> CheckIn:
 def _check_in(offering: Offering, stage: MarkStage, ask: bool, text: str, buttons: list[tuple[str, str]]) -> CheckIn:
     return CheckIn(
         program_key=offering.program_key, offering_id=offering.offering_id, name=offering.name, stage=stage, ask=ask, text=text,
+        points=offering.claimed_points.value if offering.claimed_points.confirmed else None,
         buttons=[Button(label=label, action=action, offering_id=offering.offering_id) for label, action in buttons], source_url=offering.source_url,
     )
 

@@ -28,7 +28,7 @@ def test_first_answers_are_saved_and_kept(tmp_path):
 
 
 def test_required_answers_are_asked_again_and_others_can_be_skipped(tmp_path):
-    saved, said = run(tmp_path / "p.json", ["", "BLUE", "WHITE", "RED", "5", "3", "", "재학", *[""] * 5, ""])
+    saved, said = run(tmp_path / "p.json", ["", "BLUE", "WHITE", "RED", "7", "3", "", "재학", *[""] * 5, ""])
     me = saved.student
     assert (me.current_belt, me.target_belt, me.grade) == ("BLUE", "RED", 3)  # 이미 가진 벨트와 없는 학년은 받지 않는다
     assert me.registered_semesters is None and me.college == "" and me.international is None

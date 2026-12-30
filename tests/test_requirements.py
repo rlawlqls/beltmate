@@ -92,6 +92,17 @@ def test_approved_but_not_reflected():
     assert field.status == "waiting" and "반영되지 않았습니다" in field.note
 
 
+def test_total_follows_jump_when_the_point_list_is_short():
+    """승인내역에 빠진 점수가 있어도 '40 / 1,100점, 다 채움'처럼 어긋나게 보이지 않는다."""
+    points = points_xlsx([("단체활동", "교내외 단체활동 참가", "학부 MT 참여", "2026-06-05", 10, "승인", "2026-06-05")])
+    said = lambda short: requirement_status(student_b(), build_snapshot([blue_xlsx(total_short=short), points], NOW, "YELLOW"))
+    full, lacking = said(""), said("200점")
+    assert (full.total.earned, full.total.need) == (None, 0)
+    assert (lacking.total.earned, lacking.total.need) == (900, 200)
+    assert any("총점은 JUMP에서 1,100점을 채웠지만" in line for line in full.to_confirm)
+    assert not any("추정해 더했습니다" in line for line in [*full.to_confirm, *lacking.to_confirm])
+
+
 def test_books_are_added_to_total():
     points = points_xlsx([("특강", "교내 특강", "개발 특강", "2026-11-19", 10, "승인", "2026-11-19")])
     snapshot = build_snapshot([white_xlsx(), points], NOW, "NONE")

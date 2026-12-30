@@ -457,6 +457,8 @@ class CheckIn(Model):
     stage: MarkStage
     ask: bool  # 지금 답이 필요한지
     text: str
+    note: str = ""  # 내 일정과 겹치면 그 말
+    points: float | None = None  # 공지에서 확인한 점수
     buttons: list[Button] = []
     source_url: str = ""
 

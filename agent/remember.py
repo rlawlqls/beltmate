@@ -27,6 +27,26 @@ class Remembered(Model):
     lines: list[str]
 
 
+class TimeAsk(Model):
+    """시각이 빠진 일정에 되묻는 말. choices는 버튼 이름과 그때 보낼 말이다."""
+
+    lines: list[str]
+    choices: dict[str, str]
+
+
+class Drop(Model):
+    """지우고 싶다고 한 일정. sure가 거짓이면 지워도 되는지 물어본다."""
+
+    sure: bool
+    day: date | None = None
+    rows: list[tuple[str, int]]  # events나 timetable의 순서
+
+
+def bare(text: str) -> str:
+    """부르는 말을 뺀다. '벨로야, 뭐가 남았어?'"""
+    return re.sub(r"^벨로(?:야|씨|님)?(?=[\s,.!?~]|$)[\s,.!~]*", "", re.sub(r"\s+", " ", text).strip())
+
+
 def find_belt(text: str) -> str | None:
     upper = text.upper()
     return next((b for b in _BELTS if b in upper), None) or next((b for k, b in _KOREAN.items() if k in text), None)
@@ -122,6 +142,69 @@ def _save_busy(student: Student, today: date, start: time, end: time, label: str
     rows = [TimetableEntry(day=d, start=start, end=end, label=label, valid_from=today, valid_to=until) for d in days]
     said = "·".join("월화수목금토일"[DAYS.index(d)] for d in days)
     return Remembered(student=student.model_copy(update={"timetable": [*student.timetable, *rows]}), lines=[f"매주 {said}요일 {clock} '{label}' 일정을 {say_day(until)}까지 기억할게요."])
+
+
+_NOT_MINE = r"\?|？|뭐|무엇|언제|어떻게|얼마|몇|왜|어느|까요|나요|추천|마감|신청|공지|활동|벨트|포인트|점수|남았"
+_USUAL = r"시험|아르바이트|알바|치과|병원|수업|약속|결혼식|회의|여행|모임|출근|근무|과외|동아리|스터디|발표|행사|예비군|면접|검진|졸업식"
+_HALVES = {r"오전|아침": ("9시~12시", "9시~10시", "10시~12시"), r"오후|낮": ("13시~18시", "13시~15시", "15시~18시"), r"저녁|밤": ("18시~22시", "18시~20시", "20시~22시")}
+
+
+def need_time(text: str, now: datetime) -> TimeAsk | None:
+    """'1월 8일 치과'처럼 날짜만 있고 시각이 없는 일정이면 시각을 되묻는다. 시각을 모르면 겹치는지 볼 수 없다."""
+    if _SPAN.search(text) or re.search(_NOT_MINE, text):
+        return None
+    days = re.findall(r"([월화수목금토일])요일", text)
+    weekly = bool(days and re.search(r"매주|마다", text))
+    fixed = _day(text, now.date())
+    day = fixed or (_next(DAYS["월화수목금토일".index(days[0])], now.date()) if days else None)
+    if day is None:
+        return None
+    clock = re.search(_CLOCK, text)
+    rest = re.sub(r"(?:오전|아침|오후|점심|저녁|밤|낮)(?:에는|에|엔)?(?=\s|$)", " ", text.replace(clock[0], " ") if clock else text)
+    label = _label(rest)
+    says = re.search(r"있(?:어|음|다|습)|가야", text) is not None
+    if not re.search(_USUAL, label) and not (says or label != "내 일정" and (weekly or re.search(r"\d", text)) and len(label.split()) <= 3 and not re.search(r"(?:다|요|어|아|해|지|네|와|줘|돼)$", label)):
+        return None
+    if not says and re.search(r"교육|특강|캠프|프로그램|검사", label):  # 공지에 나온 활동을 묻는 말일 수 있다.
+        return None
+    said = f"매주 {'·'.join(f'{d}요일' for d in days)}" if weekly else f"{f'{day.year}년 ' if _day(f'{day.month}월 {day.day}일', now.date()) != day else ''}{day.month}월 {day.day}일"
+    name, shown = f"'{label}'", said if weekly else say_day(day)
+    if clock and (start := _clock(*clock.groups())):
+        start = start.replace(hour=start.hour + 12) if not clock[1] and 1 <= start.hour <= 6 else start
+        ends = [(n, datetime.combine(day, start) + timedelta(hours=n)) for n in (1, 2, 3)]
+        return TimeAsk(lines=[f"{shown} {start:%H:%M} {name} 일정은 몇 시간쯤 걸리나요?"],
+                       choices={f"{n}시간": f"{said} {_spoken(start)}~{_spoken(end.time())} {label}" for n, end in ends if end.date() == day})
+    spans = next((v for k, v in _HALVES.items() if re.search(k, text)), None)
+    choices = {s: s for s in spans} if spans else {"오전": "9시~12시", "오후": "13시~18시", "하루 종일": "0시~23시 59분"}
+    return TimeAsk(lines=[f"{shown} {name} 일정은 몇 시부터 몇 시까지인가요?", f"'{said} 9시~11시 {label}'처럼 적어 주셔도 돼요."],
+                   choices={k: f"{said} {v} {label}" for k, v in choices.items()})
+
+
+def _spoken(clock: time) -> str:
+    return f"{clock.hour}시" + (f" {clock.minute}분" if clock.minute else "")
+
+
+def to_drop(text: str, student: Student, now: datetime) -> Drop | None:
+    """'1월 8일 일정 취소해줘', '아르바이트 그만뒀어'. 이름, 날짜, 시각이 맞는 일정을 찾는다."""
+    sure = re.search(r"취소|지워|지우|삭제|없애|빼\s*(?:줘|주)", text) is not None
+    if not sure and not re.search(r"그만\s*(?:뒀|두|둬)|없어졌", text) or re.search(r"\?|？|어떻게|신청|취향|좋아하는|피하는", text):
+        return None
+    same = lambda word: word.replace("알바", "아르바이트").replace(" ", "")
+    day, said, clock = _day(text, now.date()), same(text), re.search(_CLOCK, text)
+    start = _clock(*clock.groups()) if clock else None
+    weekdays = {DAYS["월화수목금토일".index(d)] for d in re.findall(r"([월화수목금토일])요일", text)}
+    events = [("events", n, e.label or "일정", e.start.time()) for n, e in enumerate(student.events) if e.end > now and (day is None or e.start.date() <= day <= e.end.date())
+              and (not weekdays or DAYS[e.start.weekday()] in weekdays)]
+    # 매주 하는 일정은 하루만 뺄 수 없으므로 날짜를 말했으면 넣지 않는다.
+    weekly = [("timetable", n, t.label or "수업", t.start) for n, t in enumerate(student.timetable) if day is None and t.valid_to >= now.date() and (not weekdays or t.day in weekdays)]
+    rows = [r for r in [*events, *weekly] if start is None or r[3] == start]
+    named = [r for r in rows if same(r[2]) != "일정" and same(r[2]) in said]
+    left = _label(re.sub(r"(?:취소|삭제|지워|지우|없애|빼|그만)\S*(?:\s*(?:줘|주세요|뒀\S*))?|(?:^|\s)(?:다|모두|전부|좀|스케줄)(?=\s)|약속", " ", text.replace(clock[0], " ") if clock else text))
+    if not named and left not in ("내 일정", "내"):  # 다른 이름을 말했으면 그날의 엉뚱한 일정을 지우지 않는다.
+        rows = []
+    if not rows and not (sure and (day or "일정" in text)) or not named and not re.search(r"일정|스케줄|약속", text) and not (sure and day):
+        return None
+    return Drop(sure=sure, day=day, rows=[(r[0], r[1]) for r in named or rows])
 
 
 # --- 벨트, 학년, 취향 --------------------------------------------------------------
