@@ -12,7 +12,7 @@ from datetime import datetime, time
 from itertools import groupby
 from typing import Literal
 
-from .contracts import JumpSnapshot, KstDatetime, MatchResult, Model, Offering, RequirementStatus, Role, Session, Student
+from .contracts import Button, JumpSnapshot, KstDatetime, MatchResult, Model, Offering, RequirementStatus, Role, Session, Student
 from .match import DAYS, ROUND_WORD, clash, core, judge, say_day, say_deadline, say_when, session_end
 from .requirements import requirement_status
 
@@ -37,12 +37,6 @@ class Option(Model):
     role: Role = "unknown"
     state: Literal["good", "check", "clash", "closed", "no"]
     note: str = ""
-
-
-class Button(Model):
-    label: str
-    action: Literal["select", "dismiss", "open_notice"]
-    offering_id: str | None = None
 
 
 class Message(Model):
@@ -196,11 +190,13 @@ def _meaning(status: RequirementStatus, offering: Offering, result: MatchResult)
         item = next(i for i in status.items if i.item_id == fill.item_id)
         p = item.progress
         line = f"꼭 들어야 하는 활동{'이에요' if sure else '일 수 있어요'}. {fill.belt} 필수 '{item.name}' 항목이에요(지금 {p.have:g}/{p.need:g}{p.unit})."
+        if mine := _on_the_way(status, fill.item_id, offering):
+            line += f" 이 항목은 '{mine[0]}'{f' 외 {len(mine) - 1}개' if len(mine) > 1 else ''}로 이미 신청해 두셨어요."
         return f"{line} 전에도 들으셨지만 아직 다 채우지 못했어요." if result.taken else line
     if result.role == "elective":
-        return f"{fill.belt} 선택 점수에 들어가{'요' if sure else '는 활동일 수 있어요'}. 선택 점수가 {status.elective.need:g}점 남았고, {worth}"
+        return f"{fill.belt} 선택 점수에 들어가{'요' if sure else '는 활동일 수 있어요'}. 선택 점수가 {_left(status, True)} 남았고, {worth}"
     if result.role == "total":
-        return f"포인트 채우기용이에요. 필수나 선택 항목은 아니에요. {fill.belt} 총점이 {status.total.need:g}점 남았고, {worth}"
+        return f"포인트 채우기용이에요. 필수나 선택 항목은 아니에요. {fill.belt} 총점이 {_left(status, False)} 남았고, {worth}"
     if result.role == "taken":
         if result.taken:
             return f"전에 들으신 활동으로 보여요({result.taken[0]}). 다시 들어도 포인트가 인정되는지는 확인이 필요해요."
@@ -212,6 +208,18 @@ def _meaning(status: RequirementStatus, offering: Offering, result: MatchResult)
     if result.role == "none":
         return "지금 부족한 요건에는 들어가지 않는 활동이에요."
     return "나에게 필요한 활동인지 아직 확실하지 않아요."
+
+
+def _left(status: RequirementStatus, elective: bool) -> str:
+    """남은 점수. 승인을 기다리는 점수는 아직 모르므로 빼지 않고 함께 말한다."""
+    left = status.elective_open if elective else status.total_open
+    waiting = (status.pending.waiting_elective if elective else status.pending.waiting_total) if status.pending else 0
+    return f"{left:g}점" + (f"(승인 대기 {waiting:g}점)" if waiting else "")
+
+
+def _on_the_way(status: RequirementStatus, item_id: str | None, offering: Offering) -> list[str]:
+    rows = status.pending.activities if status.pending else []
+    return [a.name for a in rows if a.item_id == item_id and a.program_key not in (None, offering.program_key)]
 
 
 # --- 회차 고르기 -----------------------------------------------------------------

@@ -4,6 +4,7 @@
 - on_notice: 새 공지가 올라왔을 때. 재공지도 여기로 넣는다.
 - on_change: 이미 읽은 공지의 내용이 바뀌었을 때
 - on_select: 학생이 활동을 골랐을 때
+- on_mark: 학생이 신청했어요, 다녀왔어요 같은 버튼을 눌렀을 때
 - on_sync: JUMP 자료를 새로 받았을 때
 - check_deadlines: 정해진 시간마다. 다가온 마감과 활동이 끝난 뒤 할 일을 알린다.
 """
@@ -19,13 +20,14 @@ from time import perf_counter
 from .assistant import tell
 from .changes import URGENT, compare_offerings, for_chosen, for_recommended, new_documents, say_sessions
 from .contracts import (
-    AgentRun, AgentStep, CalendarEvent, JumpSnapshot, MatchResult, Notice, Notification, Offering, OfferingChange, RequirementStatus,
+    AgentRun, AgentStep, CalendarEvent, CheckIn, JumpSnapshot, MatchResult, Model, Notice, Notification, Offering, OfferingChange, RequirementStatus,
     Student, Task,
 )
 from .extract import Extraction, squash
 from .llm import ModelError, NoticeModel, ToolResult, Usage
+from .marks import carry, check_ins, dropped, press, say_pressed
 from .match import blockers, judge, overlaps, say_deadline, say_when
-from .next_action import URGENT_DAYS, Following, ask_applied, following, rejection_id, unseen, why_upload
+from .next_action import URGENT_DAYS, Following, ask_applied, following, rejection_id, to_settle, unseen, why_ready, why_upload
 from .pipeline import Overview, find, history, latest, mark_repost, moved, named, order, overview, read, select, sibling
 from .requirements import requirement_status
 from .sources import Loader
@@ -35,6 +37,21 @@ from .tools import SPECS, Desk, Services, missing, next_by_rule
 MAX_CALLS = 12
 People = list[tuple[Student, JumpSnapshot]]
 Pair = tuple[Offering, Offering, OfferingChange]  # 이전, 이후, 달라진 점
+
+
+class Marked(Model):
+    """버튼을 누른 결과. lines를 비서의 말로 보여준다."""
+
+    lines: list[str]
+    status: RequirementStatus
+    check_in: CheckIn | None = None  # 이어서 누를 버튼
+
+
+def _carried(people: People, offerings: Sequence[Offering], services: Services) -> People:
+    """버튼으로 표시한 점수를 JUMP 자료에 싣는다."""
+    current = latest(list(offerings))
+    return [(s, carry(snapshot, current, services.list_tasks(s.student_id))) for s, snapshot in people]
+
 
 SYSTEM = """전북대학교 큰사람벨트를 준비하는 학생들을 돕는 에이전트입니다. 새 공지 하나를 조사해, 학생에게 추천할지 판단하는 데 필요한 정보를 모읍니다.
 
@@ -64,7 +81,7 @@ def on_notice(
     known에는 이미 저장한 활동을 넣는다. 재공지를 알아보고, 마감이나 일정이 달라졌으면
     그 활동을 고른 학생의 할 일을 고친다.
     """
-    log = _Log("notice.created", notice.notice_id, now, model)
+    log, people = _Log("notice.created", notice.notice_id, now, model), _carried(people, known, services)
     followed = {t.program_key for s, _ in people for t in services.list_tasks(s.student_id) if t.program_key and t.status != "cancelled"}
     desk = Desk(notice, people, services, now, load, model, followed)
     limited = _investigate(desk, log, model)
@@ -139,7 +156,7 @@ def on_change(
     무엇이 바뀌었는지 모르므로 골라 읽지 않고 모든 자료를 다시 읽는다.
     known에 저장한 활동을 모두 넣으면 새로 생긴 차수가 고른 활동과 겹치는지도 본다.
     """
-    log = _Log("notice.changed", notice.notice_id, now, model)
+    log, people = _Log("notice.changed", notice.notice_id, now, model), _carried(people, [*known, *before], services)
     run, result = log.run, None
 
     def again():
@@ -222,7 +239,7 @@ def on_select(
 
     known에 저장한 활동을 넣으면 이미 고른 활동과 시간이 겹치는지도 알려준다.
     """
-    log = _Log("task.selected", offering.offering_id, now)
+    log, ((_, snapshot),) = _Log("task.selected", offering.offering_id, now), _carried([(student, snapshot)], known, services)
     run = log.run
 
     def tasks():
@@ -245,6 +262,31 @@ def on_select(
     run.outcome = "check_needed" if missing(offering) or clashes else "ready"
     run.summary = " ".join([f"{offering.name}의 할 일 {len(run.task_keys)}개와 일정 {len(run.event_keys)}개를 저장했습니다.", *clashes])
     return log.close()
+
+
+def on_mark(
+    student: Student, snapshot: JumpSnapshot, offering: Offering, action: str, services: Services, now: datetime, known: Sequence[Offering] = (),
+) -> tuple[Marked, AgentRun]:
+    """학생이 버튼을 누르면 할 일을 고치고, 엑셀 없이 점수를 이어 계산한다. 누를 수 없는 때면 ValueError를 낸다."""
+    log, current = _Log("task.marked", offering.offering_id, now), latest([*known, offering])
+    offering = next((o for o in current if o.program_key == offering.program_key), offering)
+    see = lambda: carry(snapshot, current, services.list_tasks(student.student_id))
+    before, tasks = requirement_status(student, see()), services.list_tasks(student.student_id)
+    was = {t.task_key: t.status for t in tasks}
+    stage = press(student, offering, action, services, now)
+    after, tasks = requirement_status(student, see()), services.list_tasks(student.student_id)
+    if action == "missed":
+        for key in [_event_key(student, offering, "deadline"), *(_event_key(student, offering, "session", n) for n in range(1, len(offering.sessions) + 1))]:
+            services.delete_calendar_event(key)
+    elif action == "undo" and stage in ("chosen", "applied"):
+        log.run.event_keys = _calendar(student, offering, services)
+    log.run.task_keys = [t.task_key for t in tasks if was.get(t.task_key) != t.status]
+    lines = say_pressed(offering, action, before, after, now)
+    text = " ".join(lines)
+    log.step("upsert_task", "code", lambda: (text, {}, "학생이 버튼을 눌렀습니다.", f"할 일 {len(log.run.task_keys)}개를 고침", True))
+    log.run.outcome, log.run.summary = "ready", text
+    step = next((c for c in check_ins(snapshot, current, tasks, now) if c.program_key == offering.program_key), None)
+    return Marked(lines=lines, status=after, check_in=dropped(offering) if action == "missed" else step), log.close()
 
 
 def _chosen(student: Student, services: Services, current: Sequence[Offering]) -> list[Offering]:
@@ -299,7 +341,7 @@ def check_deadlines(
     log = _Log("time.checked", now.isoformat(), now)
     log.run.outcome = "ready"
     current = sorted(latest(list(offerings)), key=lambda o: o.notice_id)
-    for student, snapshot in people:
+    for student, snapshot in _carried(people, offerings, services):
         tasks = services.list_tasks(student.student_id)
         follow = following(tasks, current, snapshot, now)
         blocked = _check_chosen(student, follow, by_program(tasks), services, now, log)
@@ -402,8 +444,8 @@ def _afterwards(
     student: Student, snapshot: JumpSnapshot, follow: Following, tasks: list[Task], services: Services, now: datetime,
     point_deadline: datetime | None, log: _Log,
 ) -> None:
-    """활동이 끝난 뒤의 서류, 포인트 신청, 엑셀 올리기."""
-    mine, stale = by_program(tasks), []
+    """활동이 끝난 뒤의 서류, 포인트 신청, 포인트가 들어왔는지 묻기, 엑셀로 확인하기."""
+    mine, asks = by_program(tasks), {c.program_key: c for c in check_ins(snapshot, follow.joined, tasks, now)}
     todo = [t for t in tasks if t.status == "todo"]
 
     def tell(key: str, title: str, body: str, why: str, level: str = "digest", url: str = "", covers: Sequence[str] = ()) -> None:
@@ -417,16 +459,27 @@ def _afterwards(
         if not own or end is None or end > now:
             continue
         left = [t for t in own if t.status == "todo" and (t.type == "submit_doc" or t.type == "request_point" and record is None)]
-        if left and now <= end + timedelta(days=REVIEW_DAYS):
-            tell(f"{offering.program_key}:after", f"활동이 끝났습니다: {offering.name}", " ".join(f"{t.title}. {t.reason}" for t in left),
+        ask = asks.get(offering.program_key)
+        went = [ask.text] if ask and ask.stage == "applied" and record is None else []
+        if (left or went) and now <= end + timedelta(days=REVIEW_DAYS):
+            tell(f"{offering.program_key}:after", f"활동이 끝났습니다: {offering.name}", " ".join([*went, *(f"{t.title}. {t.reason}" for t in left)]),
                  "활동이 끝나 학생이 할 일이 남았습니다.", url=offering.source_url)
         waiting = record is None and not checked(own) or record is not None and record.status == "submitted"
-        if waiting and unseen(offering, snapshot, now):
-            stale.append(offering)
-    # 최근 한 달 안에 2주를 넘긴 활동이 있을 때만, 한 달에 한 번까지 청한다.
-    if any((now.date() - activity_end(o).date()).days < REVIEW_DAYS + _UPLOAD_EVERY for o in stale):
-        keys = [f"upload:{now + timedelta(days=n):%Y%m%d}" for n in range(_UPLOAD_EVERY)]
-        tell(keys[0], "JUMP 엑셀을 새로 올려 주세요", why_upload(stale), "포인트가 들어왔는지 확인할 자료가 없습니다.",
+        recent = (now.date() - end.date()).days < REVIEW_DAYS + _UPLOAD_EVERY
+        if ask and waiting and recent and unseen(offering, snapshot, now):
+            tell(f"{offering.program_key}:arrived", f"{'다녀왔는지' if ask.stage == 'applied' else '포인트가 들어왔는지'} 확인: {offering.name}", f"{ask.text} 버튼만 눌러 주시면 엑셀은 올리지 않으셔도 돼요.",
+                 "포인트가 들어올 때가 지났습니다.", url=offering.source_url)
+    status = requirement_status(student, snapshot)
+    ready = bool(status.pending and status.pending.ready)
+    if stale := to_settle(snapshot, follow.joined, follow.links, now, point_deadline, ready):
+        # 벨트를 다 채웠을 때와 학기 마감 때는 앞서 청한 적이 있어도 따로 알린다.
+        if ready:
+            keys, body = [f"upload:{status.belt}:{now + timedelta(days=n):%Y%m%d}" for n in range(_UPLOAD_EVERY)], why_ready(status.belt)
+        elif point_deadline and now < point_deadline:
+            keys, body = [f"upload:until:{point_deadline:%Y%m%d%H%M}"], why_upload(stale)
+        else:
+            keys, body = [f"upload:{now + timedelta(days=n):%Y%m%d}" for n in range(2 * _UPLOAD_EVERY)], why_upload(stale)
+        tell(keys[0], "JUMP 엑셀을 새로 올려 주세요", body, "버튼으로 표시한 점수를 엑셀로 확인할 때입니다.",
              covers=[f"{student.student_id}:{key}" for key in keys[1:]])
 
     if point_deadline and now < point_deadline <= now + timedelta(days=URGENT_DAYS):
@@ -663,7 +716,7 @@ def _notification(
 
 
 def _only_total(status: RequirementStatus) -> bool:
-    return status.elective.need <= 0 and all(i.status in ("done", "waiting") for i in status.items)
+    return status.elective_open <= 0 and all(i.status in ("done", "waiting") for i in status.items)
 
 
 def _summary(run: AgentRun, limited: bool, unread: bool) -> str:

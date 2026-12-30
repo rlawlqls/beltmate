@@ -309,11 +309,11 @@ def test_after_the_activity_the_student_is_guided():
     term.mark("submit_doc")
     term.mark("request_point")
     (note,) = term.check(D(2026, 10, 20), D(2026, 11, 5))
-    assert note.level == "digest" and note.title == "JUMP 엑셀을 새로 올려 주세요"
+    assert note.level == "digest" and note.title == f"포인트가 들어왔는지 확인: {NAME}"  # 엑셀 대신 버튼으로 묻는다.
 
 
 @pytest.mark.parametrize("status, asked", [("승인", False), ("신청", True)])
-def test_fresh_excel_is_asked_only_when_points_are_unsettled(status, asked):
+def test_points_are_asked_only_when_unsettled(status, asked):
     term, _ = joined()
     term.sync(excel(D(2026, 10, 14), row("2026-10-12", status)))
     assert bool(term.check(D(2026, 10, 20), D(2026, 11, 5))) == asked
@@ -500,6 +500,6 @@ def test_senior_in_november_repeated_checks_send_nothing_new():
     term.pick(past, D(2026, 9, 25))
     term.pick(soon, D(2026, 11, 1), applied=False)
     now = D(2026, 11, 5, 9)
-    assert sorted(n.title for n in term.check(now)) == ["JUMP 엑셀을 새로 올려 주세요", "마감 임박: 반도체 공정 실습교육 신청", "추천 활동: 이차전지 소재 실습교육"]
+    assert sorted(n.title for n in term.check(now)) == [f"다녀왔는지 확인: {NAME}", "마감 임박: 반도체 공정 실습교육 신청", "추천 활동: 이차전지 소재 실습교육"]
     tasks = {k: t.status for k, t in term.services.tasks.items()}
     assert not term.check(now, now + 3 * HOUR) and tasks == {k: t.status for k, t in term.services.tasks.items()}

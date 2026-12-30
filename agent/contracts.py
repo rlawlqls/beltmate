@@ -142,6 +142,25 @@ class BeltItem(Model):
     details: list[BeltItemDetail] = []
 
 
+# 학생이 버튼으로 표시한 단계: 골랐음, 신청했어요, 다녀왔어요, 포인트 신청했어요, 포인트 들어왔어요
+MarkStage = Literal["chosen", "applied", "attended", "claimed", "approved"]
+
+
+class Mark(Model):
+    """버튼으로 표시했고 아직 JUMP 엑셀로 확인되지 않은 활동. marks.py의 carry가 할 일에서 만든다."""
+
+    program_key: str
+    offering_id: str
+    name: str
+    stage: MarkStage
+    activity_code: str = "UNKNOWN"
+    sure: bool = False  # 어느 항목인지 확실한지
+    points: float | None = None  # 확실하지 않으면 비워 둔다
+    counted: bool = False  # 승인 대기나 승인으로 셀지
+    point_id: str | None = None  # 이 활동의 JUMP 기록. 승인 전이면 있을 수 있다.
+    day: date | None = None  # 활동이 끝난 날
+
+
 class JumpSnapshot(Model):
     synced_at: KstDatetime
     origin: Literal["excel", "manual", "sample"] = "excel"
@@ -152,6 +171,9 @@ class JumpSnapshot(Model):
     points: list[PointRecord] = []
     points_loaded: bool = False  # 승인내역을 읽었는지. 읽었는데 비어 있는 것과 안 올린 것을 구분한다.
     belt_items: list[BeltItem] = []
+    # 아래 둘은 계산할 때만 채운다. 저장하지 않아도 된다.
+    marks: list[Mark] = []
+    marks_to_confirm: list[str] = []
 
     @property
     def has_points(self) -> bool:
@@ -200,6 +222,30 @@ class StatusSummary(Model):
     required_total: int
 
 
+class PendingActivity(Model):
+    name: str
+    stage: MarkStage
+    points: float | None = None
+    counted: bool = False
+    kind: Literal["required", "elective", "total"] = "total"
+    item_id: str | None = None
+    program_key: str | None = None
+    offering_id: str | None = None
+
+
+class Pending(Model):
+    """아직 JUMP 엑셀로 확인되지 않은 점수. 확인된 점수와 더하지 않고 따로 보여준다."""
+
+    activities: list[PendingActivity] = []
+    waiting_elective: float = 0  # 승인을 기다리는 점수
+    waiting_total: float = 0
+    approved_elective: float = 0  # 학생이 들어왔다고 표시한 점수
+    approved_total: float = 0
+    elective_left: float = 0  # 모두 승인되면 남는 점수
+    total_left: float | None = None
+    ready: bool = False  # 표시한 대로면 벨트를 다 채웠는지. 엑셀로 확인하기 전에는 신청해도 된다고 말하지 않는다.
+
+
 class RequirementStatus(Model):
     student_id: str
     belt: Belt
@@ -213,6 +259,16 @@ class RequirementStatus(Model):
     data_origin: Literal["excel", "calculated"]
     synced_at: KstDatetime
     to_confirm: list[str] = []
+    pending: Pending | None = None
+
+    @property
+    def elective_open(self) -> float:
+        """새 활동으로 채워야 할 선택 점수. 학생이 들어왔다고 표시한 점수는 뺀다."""
+        return max(self.elective.need - (self.pending.approved_elective if self.pending else 0), 0)
+
+    @property
+    def total_open(self) -> float | None:
+        return None if self.total.need is None else max(self.total.need - (self.pending.approved_total if self.pending else 0), 0)
 
 
 # --- 공지에서 뽑은 활동 ---------------------------------------------------
@@ -376,6 +432,29 @@ class Task(Model):
     reason: str = ""
     priority: int = 5
     source_url: str = ""
+    done_at: KstDatetime | None = None  # 버튼을 누른 때. 그 뒤에 받은 엑셀인지 견준다.
+
+
+ButtonAction = Literal["select", "dismiss", "open_notice", "applied", "attended", "claimed", "approved", "missed", "undo"]
+
+
+class Button(Model):
+    label: str
+    action: ButtonAction
+    offering_id: str | None = None
+
+
+class CheckIn(Model):
+    """고른 활동의 지금 단계와 비서가 묻는 말."""
+
+    program_key: str
+    offering_id: str
+    name: str
+    stage: MarkStage
+    ask: bool  # 지금 답이 필요한지
+    text: str
+    buttons: list[Button] = []
+    source_url: str = ""
 
 
 class CalendarEvent(Model):
@@ -441,7 +520,7 @@ class AgentStep(Model):
 
 class AgentRun(Model):
     run_id: str
-    event: Literal["notice.created", "notice.changed", "task.selected", "jump.synced", "time.checked"]
+    event: Literal["notice.created", "notice.changed", "task.selected", "task.marked", "jump.synced", "time.checked"]
     subject: str
     started_at: KstDatetime
     outcome: Literal["ready", "check_needed", "not_activity", "closed", "no_change"] = "check_needed"

@@ -297,7 +297,7 @@ def test_choose_one_says_so():
     assert "직무특강 참여 (3개 중 하나)" in {t.title for t in term.services.tasks.values()}
 
 
-def test_new_excel_is_asked_at_most_once_a_month():
+def test_new_excel_is_asked_once_or_twice_a_semester():
     offerings = [
         activity(n, f"직무 특강 {name}", D(2026, 3, 2) + timedelta(days=9 * n), D(2026, 3, 5, 14) + timedelta(days=9 * n), posted_at=date(2026, 3, 1))
         for n, name in enumerate(("가람", "나루", "다온", "라온", "마루", "바다", "사랑", "아라", "자람", "차오"))
@@ -309,8 +309,9 @@ def test_new_excel_is_asked_at_most_once_a_month():
     for day in range(200):
         now = D(2026, 3, 1, 9) + timedelta(days=day)
         asked += [now for n in term.check(now, now + timedelta(hours=1)) if n.title.startswith("JUMP 엑셀")]
-    assert len(asked) >= 3 and all(b - a >= timedelta(days=30) for a, b in zip(asked, asked[1:]))
-    assert asked[-1] < D(2026, 3, 5) + timedelta(days=9 * 9 + 14 + 31)  # 새로 확인할 활동이 없으면 되풀이하지 않는다.
+    # 학기 마감을 모르면 활동이 끝나고 두 달이 지났을 때 한꺼번에 확인한다.
+    assert 1 <= len(asked) <= 2 and asked[0] >= D(2026, 3, 5) + timedelta(days=60)
+    assert all(b - a >= timedelta(days=60) for a, b in zip(asked, asked[1:]))
 
 
 def test_only_likely_activities_are_compared(monkeypatch):

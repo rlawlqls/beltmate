@@ -4,6 +4,7 @@ python -m agent demo
 python -m agent run
 python -m agent start
 python -m agent talk --busy "2027-01-08 09:00~12:00 아르바이트"
+python -m agent follow
 python -m agent poster
 python -m agent status 벨트이수현황.xlsx 포인트승인내역.xlsx --current BLUE --target RED
 """
@@ -18,8 +19,9 @@ from datetime import datetime
 from pathlib import Path
 
 from .assistant import LABELS, briefing, tell
-from .contracts import AgentRun, EventEntry, JumpSnapshot, Notice, Preference, RequirementStatus, Student
+from .contracts import AgentRun, EventEntry, JumpSnapshot, Notice, Offering, Preference, RequirementStatus, Student
 from .fetch import FetchError, load
+from .follow import SAVED, FileServices, follow, say_score
 from .jump_excel import JumpExcelError, build_snapshot
 from .llm import ModelError, load_env, model_from_env
 from .pipeline import Overview, latest, overview, read_notices, select
@@ -41,6 +43,8 @@ def show_status(status: RequirementStatus) -> None:
     print(f"\n[{status.belt}] 필수 {status.summary.required_done}/{status.summary.required_total}"
           f" · 선택 {status.elective.earned:g}/{status.elective.min:g} · 총점 {total}/{status.total.min:g}"
           + (" · 모두 채움" if status.complete else ""))
+    if status.pending:
+        print("\n".join(line for line in say_score(status)[1:3] if "+" in line))
     for item in status.items:
         if item.status != "done":
             p = item.progress
@@ -159,12 +163,16 @@ def run_agent(now: datetime, live: bool) -> None:
     _show_sent(services)
 
 
-def talk(people: list[tuple[str, Student, JumpSnapshot]], now: datetime) -> None:
-    """예시 공지가 오늘 올라왔다고 보고, 비서가 학생에게 하는 말을 보여준다."""
+def _example_notices() -> tuple[list[Notice], list[Offering]]:
     rows = [_example("notices", "career.json"), *_example("notices", "rounds.json"), *_example("notices", "notices.json")]
     # 취업진로처 글은 제목뿐이라 같은 내용의 교내공지에서 읽는다.
     notices = [Notice(**r) for r in rows if r.get("body_text") or r.get("images")]
-    offerings = latest([o for e in read_notices(notices, model=model_from_env()) for o in e.offerings])
+    return notices, latest([o for e in read_notices(notices, model=model_from_env()) for o in e.offerings])
+
+
+def talk(people: list[tuple[str, Student, JumpSnapshot]], now: datetime) -> None:
+    """예시 공지가 오늘 올라왔다고 보고, 비서가 학생에게 하는 말을 보여준다."""
+    notices, offerings = _example_notices()
     print(f"기준 시각 {now:%Y-%m-%d %H:%M} · 예시 공지 {len(notices)}개")
     for label, student, snapshot in people:
         messages = tell(student, snapshot, offerings, now)
@@ -200,6 +208,29 @@ def _talk(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if not files:
         print("JUMP 엑셀이 없어 이미 채운 항목을 모릅니다. python -m agent start에서 넣어 주세요.")
     talk([(f"내 정보 · 목표 {student.target_belt}", student, snapshot)], args.now)
+    return 0
+
+
+def _follow(args: argparse.Namespace) -> int:
+    saved = None if args.example else read_profile()
+    if saved:
+        student, files = saved.student, [Path(f) for f in saved.files]
+        # 엑셀을 언제 받았는지 알아야 그 뒤에 누른 버튼만 더한다.
+        made = min((datetime.fromtimestamp(f.stat().st_mtime).replace(microsecond=0) for f in files), default=args.now)
+        snapshot = build_snapshot([f.read_bytes() for f in files], min(made, args.now), student.current_belt) if files else JumpSnapshot(
+            synced_at=args.now, origin="manual", current_belt=student.current_belt)
+        if args.reset:
+            SAVED.unlink(missing_ok=True)
+        services = FileServices(SAVED)
+        print(f"내 정보 · 목표 {student.target_belt} · 공지는 예시입니다. 누른 버튼은 {SAVED}에 저장합니다.")
+    else:
+        data = _example("students", "na.json")
+        student, snapshot, services = Student(**data["student"]), JumpSnapshot(**data["snapshot"]), FileServices(None)
+        print(f"{data['label']} · 누른 버튼은 저장하지 않습니다.")
+    try:
+        follow(student, snapshot, _example_notices()[1], services, args.now)
+    except (EOFError, KeyboardInterrupt):
+        print()
     return 0
 
 
@@ -274,6 +305,10 @@ def main() -> int:
     speak.add_argument("--busy", type=_busy, action="append", default=[], help='내 일정. "2027-01-08 09:00~12:00 아르바이트"')
     speak.add_argument("--avoid", choices=["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"], action="append", default=[], help="피하고 싶은 요일")
     speak.add_argument("--like", choices=["morning", "afternoon", "evening"], help="좋아하는 시간대")
+    walk = commands.add_parser("follow", help="버튼 써 보기. 신청했어요, 다녀왔어요를 누르며 점수가 이어지는지 본다")
+    walk.add_argument("--now", type=datetime.fromisoformat, default=datetime(2026, 12, 30, 15))
+    walk.add_argument("--example", action="store_true", help="내 정보가 있어도 가상 학생으로 보기")
+    walk.add_argument("--reset", action="store_true", help="전에 누른 버튼을 지우고 처음부터")
     poster = commands.add_parser("poster", help="AI 모델로 포스터 하나만 읽어 보기")
     poster.add_argument("file", nargs="?", type=Path, help="이미지나 PDF. 없으면 예시 공지의 포스터를 학교 서버에서 받는다")
     read = commands.add_parser("status", help="JUMP 엑셀로 남은 요건 보기")
@@ -299,9 +334,9 @@ def main() -> int:
             print(error, file=sys.stderr)
             return 1
         return 0
-    if args.command == "talk":
+    if args.command in ("talk", "follow"):
         try:
-            return _talk(args, parser)
+            return _follow(args) if args.command == "follow" else _talk(args, parser)
         except (JumpExcelError, OSError, ValueError) as error:
             print(f"파일을 읽지 못했습니다: {error}", file=sys.stderr)
             return 1

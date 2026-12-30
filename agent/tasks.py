@@ -10,7 +10,7 @@ from .match import blockers
 
 REVIEW_DAYS = 14  # 매뉴얼: 포인트는 신청 후 2주 안에 승인
 # 다시 계산해도 바꾸면 안 되는 값
-_KEEP = {"status"}
+_KEEP = {"status", "done_at"}
 
 
 class TaskStore(Protocol):
