@@ -23,16 +23,28 @@ python -m venv .venv
 .venv\Scripts\pip install -e ".[dev,llm]"
 .venv\Scripts\python -m agent demo
 .venv\Scripts\python -m agent run
+.venv\Scripts\python -m agent talk
 .venv\Scripts\python -m pytest
 ```
 
 `demo`는 가상 학생의 남은 요건과 추천을, `run`은 에이전트가 공지를 조사하고 바뀐 공지에 대응하는 과정을 보여줍니다. `run --live`는 예시 공지의 포스터와 첨부를 학교 서버에서 받아 직접 읽습니다.
+
+`talk`은 비서가 학생에게 하는 말을 보여줍니다. 새 공지가 나에게 **필수인지, 선택인지, 포인트 채우기용인지, 이미 들은 것인지** 구분하고, 여러 회차 중 시간이 되는 것을 권합니다.
 
 내 JUMP 엑셀로 남은 요건을 보려면 파일을 `local/`에 두고 실행합니다. 이 폴더는 깃에 올라가지 않습니다.
 
 ```powershell
 .venv\Scripts\python -m agent status local\벨트이수현황.xlsx local\포인트승인내역.xlsx --current BLUE --target RED
 ```
+
+비서를 내 정보로 써 보려면 처음 한 번 `start`를 실행합니다. 벨트, 학년, 학적, 학과 등을 묻고 `local/profile.json`에만 저장합니다. 그 뒤로는 `talk`이 이 정보로 말하고, 휴학생 제외나 유학생 대상 같은 조건을 스스로 확인합니다. 공지는 예시를 씁니다.
+
+```powershell
+.venv\Scripts\python -m agent start
+.venv\Scripts\python -m agent talk --busy "2027-01-08 09:00~12:00 아르바이트"
+```
+
+`--busy`는 여러 번 적을 수 있고, `--avoid FRI`나 `--like morning`으로 취향을 넣습니다. 가상 학생으로 보려면 `--example`을 붙입니다.
 
 ## AI 모델
 
@@ -84,6 +96,25 @@ offerings = latest([o for r in results for o in r.offerings])
 screen = overview(student, snapshot, offerings, store, now)  # 요건, 추천, 다음 행동
 select(student, snapshot, offering, store, now)              # 학생이 활동을 고르면 할 일 생성
 ```
+
+서비스를 처음 시작하는 화면의 질문은 `agent/profile.py`의 `QUESTIONS`에 있습니다. 질문마다 저장할 `Student` 항목, 보여줄 말, 묻는 까닭, 고를 값이 있으니 그대로 그리면 됩니다. `required`가 아닌 질문은 건너뛸 수 있고, `unanswered(student)`로 아직 답하지 않은 질문을 찾습니다. 답하지 않은 조건은 그 조건이 있는 공지에서만 확인을 청합니다.
+
+비서의 말은 아래 함수로 만듭니다. AI 모델을 부르지 않으므로 화면을 열 때마다 불러도 됩니다.
+
+```python
+from agent.assistant import briefing, tell
+
+messages = tell(student, snapshot, offerings, now, chosen=이미_고른_활동)   # 공지마다 하나, 중요한 순서
+today = briefing(messages, checked=오늘_확인한_공지_수)                      # "새 공지 9개를 확인했어요. 필수 1개: …"
+```
+
+- `message.label`은 이름표(필수, 선택, 포인트 채우기, 이미 들음 …), `options`는 회차 카드, `pick`은 권하는 회차, `buttons`는 버튼입니다. 글로만 보낼 때는 `message.text`를 씁니다.
+- `quiet`가 참이면 알리지 않아도 되는 공지입니다. 까닭은 `lines`에 있습니다.
+- `options`의 `state`는 `good`(됨), `check`(확인 필요), `clash`(일정과 겹침), `closed`(마감), `no`(대상이 아니거나 필요 없음)입니다.
+- 학생의 일정이 하나도 없으면 회차를 권하지 않고 시간표를 물어봅니다.
+- `Student.preference`는 권하는 순서만 바꿉니다. 취향 때문에 활동을 빼지 않습니다.
+- `MatchResult.role`과 `taken`에도 같은 구분과 전에 들은 기록이 있습니다. 승인내역 엑셀을 올려야 `이미 들음`을 알 수 있습니다.
+- 꼭 필요한 활동은 확인할 것이 남았거나 모든 회차가 일정과 겹쳐도 `확인이 필요한 필수 활동`으로 알립니다.
 
 공지 본문 HTML은 `agent/html_text.py`로 바꿔 `Notice.body_text`에 넣습니다. 직접 태그를 지우면 표의 칸이 흩어져 차수별 신청기간을 읽지 못합니다.
 
