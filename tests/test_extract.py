@@ -261,7 +261,11 @@ class FakeClient:
     def __init__(self, stop_reason="end_turn", parsed=None):
         self.calls = []
         self.beta = SimpleNamespace(messages=self)
-        self.response = SimpleNamespace(stop_reason=stop_reason, parsed_output=parsed, content=[SimpleNamespace(type="text", text="신청기간")])
+        self.response = SimpleNamespace(
+            stop_reason=stop_reason, parsed_output=parsed, content=[SimpleNamespace(type="text", text="신청기간")],
+            model="claude-opus-5-6",
+            usage=SimpleNamespace(input_tokens=10, output_tokens=2, cache_read_input_tokens=None, cache_creation_input_tokens=5),
+        )
 
     def create(self, **request):
         self.calls.append(request)
@@ -275,6 +279,7 @@ def test_claude_request_shape():
     model = ClaudeModel(client, "claude-opus-5-6")
     assert model.read_images([b"jpeg"]) == "신청기간"
     assert model.extract("제목", "부서", date(2026, 12, 30), "본문").kind == "info"
+    assert (model.usage.input_tokens, model.usage.output_tokens) == (30, 4)
     image = client.calls[0]["messages"][0]["content"][0]
     assert image["source"]["media_type"] == "image/jpeg" and client.calls[1]["output_format"] is DraftNotice
 

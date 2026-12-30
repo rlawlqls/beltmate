@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import os
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Literal, Protocol
 
@@ -65,6 +66,39 @@ class DraftNotice(_Strict):
     offerings: list[DraftOffering]
 
 
+@dataclass
+class ToolSpec:
+    name: str
+    description: str
+    schema: dict
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    input: dict
+
+
+@dataclass
+class ToolResult:
+    id: str
+    content: str
+    ok: bool = True
+
+
+@dataclass
+class Usage:
+    model: str | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+class Chat(Protocol):
+    def send(self, message: str | list[ToolResult]) -> list[ToolCall]:
+        """첫 설명이나 도구 결과를 보내고, 모델이 다음에 쓸 도구를 받는다. 없으면 빈 목록."""
+
+
 class NoticeModel(Protocol):
     def read_images(self, images: list[bytes]) -> str:
         """포스터에 보이는 글자를 그대로 옮긴다."""
@@ -96,6 +130,8 @@ _EXTRACT = """전북대학교 공지에서 학생이 신청할 수 있는 프로
 
 
 class ClaudeModel:
+    """usage에는 이 객체로 보낸 모든 호출의 토큰이 쌓인다."""
+
     def __init__(self, client=None, model: str | None = None):
         if client is None:
             import anthropic
@@ -103,6 +139,11 @@ class ClaudeModel:
             client = anthropic.Anthropic(max_retries=1, timeout=180.0)
         self.client = client
         self.model = model or os.environ.get("BELTMATE_MODEL") or DEFAULT_MODEL
+        self.usage = Usage()
+
+    def chat(self, system: str, tools: list[ToolSpec]) -> Chat:
+        """도구를 고르며 여러 번 주고받는 대화를 시작한다."""
+        return ClaudeChat(self, system, tools)
 
     def read_images(self, images: list[bytes]) -> str:
         content = [
@@ -117,19 +158,23 @@ class ClaudeModel:
             for image in images
         ]
         content.append({"type": "text", "text": _READ})
-        response = self._call(self.client.beta.messages.create, content=content)
+        response = self._ask(self.client.beta.messages.create, content)
         return "\n".join(block.text for block in response.content if block.type == "text").strip()
 
     def extract(self, title: str, department: str, posted_at: date, text: str) -> DraftNotice:
         content = f"제목: {title}\n부서: {department}\n게시일: {posted_at.isoformat()}\n\n<공지>\n{text}\n</공지>"
-        response = self._call(
-            self.client.beta.messages.parse, content=content, system=_EXTRACT, output_format=DraftNotice
-        )
+        response = self._ask(self.client.beta.messages.parse, content, system=_EXTRACT, output_format=DraftNotice)
         if response.parsed_output is None:
             raise ModelError("모델이 형식에 맞는 답을 주지 않았습니다.")
         return response.parsed_output
 
-    def _call(self, method, content, **extra):
+    def _ask(self, method, content, **extra):
+        response = self.call(method, [{"role": "user", "content": content}], **extra)
+        if response.stop_reason != "end_turn":
+            raise ModelError(f"모델 응답이 끝까지 오지 않았습니다({response.stop_reason}).")
+        return response
+
+    def call(self, method, messages: list[dict], **extra):
         try:
             response = method(
                 model=self.model,
@@ -137,14 +182,67 @@ class ClaudeModel:
                 output_config={"effort": "medium"},
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
-                messages=[{"role": "user", "content": content}],
+                messages=messages,
                 **extra,
             )
         except Exception as error:
             raise ModelError(f"모델 호출에 실패했습니다({type(error).__name__}).") from error
-        if response.stop_reason != "end_turn":
-            raise ModelError(f"모델 응답이 끝까지 오지 않았습니다({response.stop_reason}).")
+        used = response.usage
+        self.usage.model = response.model
+        self.usage.input_tokens += (
+            used.input_tokens + (used.cache_read_input_tokens or 0) + (used.cache_creation_input_tokens or 0)
+        )
+        self.usage.output_tokens += used.output_tokens
         return response
+
+
+@dataclass
+class ClaudeChat:
+    """주고받은 내용은 고치거나 지우지 않고 뒤에만 붙인다."""
+
+    model: ClaudeModel
+    system: str
+    tools: list[ToolSpec]
+    messages: list[dict] = field(default_factory=list)
+
+    def send(self, message: str | list[ToolResult]) -> list[ToolCall]:
+        content = message if isinstance(message, str) else [
+            {"type": "tool_result", "tool_use_id": r.id, "content": r.content, "is_error": not r.ok} for r in message
+        ]
+        self.messages.append({"role": "user", "content": content})
+        response = self.model.call(
+            self.model.client.beta.messages.create,
+            self.messages,
+            system=self.system,
+            tools=[
+                {"name": t.name, "description": t.description, "strict": True, "input_schema": t.schema}
+                for t in self.tools
+            ],
+            cache_control={"type": "ephemeral"},
+        )
+        # 다른 모델이 이어받았으면 그 전에 하다 만 도구 호출은 버린다.
+        blocks = list(response.content)
+        last = max((i for i, b in enumerate(blocks) if b.type == "fallback"), default=-1)
+        blocks = [b for i, b in enumerate(blocks) if i >= last or b.type in ("text", "fallback")]
+        self.messages.append({"role": "assistant", "content": blocks})
+        if response.stop_reason == "end_turn":
+            return []
+        if response.stop_reason != "tool_use":
+            raise ModelError(f"모델 응답이 끝까지 오지 않았습니다({response.stop_reason}).")
+        return [ToolCall(b.id, b.name, b.input) for b in blocks if b.type == "tool_use"]
+
+
+def load_env(path: str = ".env") -> None:
+    """.env의 값을 환경 변수로 읽는다. 이미 있는 환경 변수와 빈 값은 건드리지 않는다."""
+    try:
+        lines = open(path, encoding="utf-8-sig").read().splitlines()
+    except FileNotFoundError:
+        return
+    for line in lines:
+        name, sign, value = line.partition("=")
+        name, value = name.strip(), value.strip().strip("\"'")
+        if sign and value and not name.startswith("#"):
+            os.environ.setdefault(name, value)
 
 
 def model_from_env() -> NoticeModel | None:
