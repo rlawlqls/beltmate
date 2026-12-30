@@ -46,6 +46,14 @@ python -m venv .venv
 
 `--busy`는 여러 번 적을 수 있고, `--avoid FRI`나 `--like morning`으로 취향을 넣습니다. 가상 학생으로 보려면 `--example`을 붙입니다.
 
+버튼은 `follow`로 써 봅니다. 활동을 고르고 `신청했어요`, `다녀왔어요`, `포인트 들어왔어요`를 번호로 누르면 엑셀을 다시 올리지 않아도 점수가 이어집니다. `2027-01-20`처럼 날짜를 적으면 그날로 옮겨 가 봅니다.
+
+```powershell
+.venv\Scripts\python -m agent follow --example
+```
+
+`start`를 했다면 `--example` 없이 내 정보로 봅니다. 누른 버튼은 `local/tasks.json`에 저장하며 `--reset`을 붙이면 지우고 처음부터 합니다.
+
 ## AI 모델
 
 글자로 된 공지와 HWP·HWPX·DOCX·PDF 첨부는 모델 없이도 읽습니다. **포스터 이미지와 스캔한 PDF는 모델이 있어야 읽습니다.** `.env.example`을 `.env`로 복사하고 키를 하나 넣으세요. 키가 없으면 규칙으로만 읽으면서 읽지 못한 자료를 표시합니다.
@@ -165,10 +173,38 @@ on_select(student, snapshot, offering, services, now, known=offerings)   # selec
 - `JumpExcelError`의 메시지는 학생에게 그대로 보여줘도 됩니다.
 - 화면에서 점수를 다시 계산하지 않습니다.
 
+학생이 고른 활동의 버튼은 `screen.check_ins`에 있습니다. 답이 필요한 것(`ask`가 참)부터 들어 있으니 `text`와 `buttons`를 그대로 그리고, 누르면 `on_mark`를 부릅니다.
+
+```python
+from agent.runner import on_mark
+
+said, run = on_mark(student, snapshot, offering, button.action, services, now, known=저장된_활동)
+said.lines      # 비서의 말. "수고하셨어요. 30점을 승인 대기에 넣었어요."
+said.status     # 다시 계산한 요건
+said.check_in   # 이어서 보여줄 버튼
+```
+
+| 버튼 | `action` | 점수 |
+| --- | --- | --- |
+| 신청했어요 (설문은 참여했어요, 공모전은 제출했어요) | `applied` | 아직 세지 않음. 설문과 공모전은 승인 대기 |
+| 다녀왔어요 | `attended` | 승인 대기. 학생이 직접 포인트를 신청하는 활동은 아직 세지 않음 |
+| 포인트 신청했어요, 다시 신청했어요 | `claimed` | 승인 대기 |
+| 포인트 들어왔어요 | `approved` | 학생이 표시한 승인 |
+| 안 했어요, 못 갔어요, 빼기 | `missed` | 할 일과 일정에서 뺌 |
+| 되돌리기 | `undo` | 한 단계 되돌림 |
+
+- 버튼으로 표시한 점수는 `status.pending`에 따로 있습니다. `status.elective`, `status.total`, `complete`는 엑셀로 확인된 값이니 **두 가지를 더해서 보여주지 마세요.** 막대의 연한 색은 `pending`으로, "모두 승인되면"은 `elective_left`와 `total_left`로 그립니다.
+- `pending.ready`가 참이면 표시한 대로는 벨트를 다 채운 것입니다. 벨트를 신청해도 된다는 말은 `complete`가 참일 때만 합니다.
+- 새 엑셀에 같은 활동이 있으면 엑셀을 따르고 버튼은 세지 않습니다. 이름이 달라도 종류, 점수, 때가 같으면 더하지 않고 `status.to_confirm`에 적습니다.
+- 버튼은 할 일(`Task`)의 `status`와 `done_at`으로 저장합니다. 따로 저장할 것은 없습니다.
+- 누를 수 없는 때면 `ValueError`가 나고, 그 말을 학생에게 그대로 보여주면 됩니다.
+- 비서의 말(`tell`)에도 표시한 점수를 넣으려면 `agent.marks.carry(snapshot, offerings, tasks)`를 거친 자료를 넣습니다. `overview`와 `runner.py`의 함수는 스스로 합니다.
+- 엑셀은 처음 한 번, 학기 포인트 신청 마감 2주 전, 표시한 대로 벨트를 다 채웠을 때만 청합니다. `point_deadline`을 넣지 않으면 활동이 끝나고 두 달 뒤에 청합니다.
+
 학생이 활동을 고른 뒤의 흐름에서 지킬 것입니다.
 
-- 신청을 마치면 `apply` 할 일을 `done`으로, 참여하지 않으면 `attend`를 `cancelled`로 바꿔 주세요. 신청한 활동만 포인트까지 따라갑니다.
-- `actions.to_confirm`은 신청 마감이 지났는데 신청했는지 모르는 활동입니다. 학생에게 그대로 물어보세요.
+- 신청, 참여, 취소는 할 일을 직접 바꾸지 말고 `on_mark`로 저장하세요. 신청한 활동만 포인트까지 따라갑니다.
+- `actions.to_confirm`은 신청 마감이 지났는데 신청했는지 모르는 활동입니다. `check_ins`에 같은 질문이 버튼과 함께 있습니다.
 - `Overview.warnings`는 이전보다 오래된 엑셀로 보일 때의 주의입니다. 이때는 새 할 일을 만들지 않습니다. 화면을 다시 그릴 때도 `overview(..., previous=바로 전에 올린 자료)`를 넣어야 같은 결과가 나옵니다.
 - `overview`와 `on_sync`는 해결된 할 일을 `done`으로 저장합니다. `actions.tasks`에는 아직 남은 할 일만 있습니다.
 - `snapshot`은 받은 그대로 저장하세요. `points_loaded`는 승인내역 엑셀을 올렸는지, `synced_at`은 언제 받은 자료인지 판단하는 데 씁니다. 학생이 입력한 `reject_reason`은 다음 자료에도 옮겨 적어 주세요.
