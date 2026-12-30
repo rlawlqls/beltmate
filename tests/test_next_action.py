@@ -7,7 +7,7 @@ import pytest
 from agent.contracts import PointRecord
 from agent.extract import extract
 from agent.jump_excel import build_snapshot
-from agent.next_action import compare, link_record, next_actions
+from agent.next_action import compare, link_records, next_actions
 from agent.pipeline import overview, select
 from agent.requirements import requirement_status
 from agent.tasks import MemoryStore
@@ -25,7 +25,7 @@ def record(status="submitted", **changes):
 
 def act(records=(), joined=(COURSE,), now=AFTER, snapshot=None, **options):
     snapshot = snapshot or snapshot_b()
-    snapshot.points = list(records)
+    snapshot.points, snapshot.points_loaded, snapshot.synced_at = list(records), True, now
     student = student_b()
     return next_actions(student, snapshot, requirement_status(student, snapshot), list(joined), now, **options)
 
@@ -109,10 +109,11 @@ def test_point_deadline_moves_the_task_to_the_top():
 
 def test_records_are_linked_only_when_certain():
     base = dict(offering_id=None, program_name="2026학년도 동기 취업실전3(면접)")
-    assert link_record(COURSE, [record(**base)]).point_id == "p1"
-    assert link_record(COURSE, [record(**base), record(**base, point_id="p2")]) is None
-    assert link_record(COURSE, [record(**{**base, "submitted_at": date(2026, 7, 1)})]) is None
-    assert link_record(COURSE, [record(offering_id=None, program_name="취업실전1(입사지원서)")]) is None
+    link = lambda *records: link_records([COURSE], list(records)).get(COURSE.program_key)
+    assert link(record(**base)).point_id == "p1"
+    assert link(record(**base), record(**{**base, "program_name": "취업실전3(면접) 보강"}, point_id="p2")) is None
+    assert link(record(**{**base, "submitted_at": date(2026, 7, 1)})) is None
+    assert link(record(offering_id=None, program_name="취업실전1(입사지원서)")) is None
 
 
 def test_compare_finds_new_results():
@@ -126,12 +127,15 @@ def test_compare_finds_new_results():
 def test_from_choice_to_reflection():
     """활동을 고르고, 포인트가 승인되고, 선택 점수가 줄어드는 데까지."""
     store, student = MemoryStore(), student_b()
-    before = snapshot_b()
+    before = build_snapshot([blue_xlsx("180점"), points_xlsx([])], NOW, "YELLOW")
     offerings = extract(notices()["221621"]).offerings
     select(student, before, offerings[2], store, NOW)
     first = overview(student, before, offerings, store, NOW)
     assert first.status.elective.need == 180 and first.actions.tasks == []
 
+    apply = next(t for t in store.list_tasks("na") if t.type == "apply")
+    store.upsert_task(apply.model_copy(update={"status": "done"}))
+    before = before.model_copy(update={"synced_at": datetime(2027, 1, 27)})
     late = overview(student, before, offerings, store, datetime(2027, 1, 27))
     again = overview(student, before, offerings, store, datetime(2027, 1, 27))
     assert [t.type for t in late.actions.tasks] == ["ask_office"] and len(store.tasks) == 4

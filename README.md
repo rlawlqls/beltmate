@@ -66,6 +66,18 @@ screen = overview(student, snapshot, offerings, store, now)  # 요건, 추천, �
 select(student, snapshot, offering, store, now)              # 학생이 활동을 고르면 할 일 생성
 ```
 
+공지 본문 HTML은 `agent/html_text.py`로 바꿔 `Notice.body_text`에 넣습니다. 직접 태그를 지우면 표의 칸이 흩어져 차수별 신청기간을 읽지 못합니다.
+
+```python
+from agent.html_text import to_text
+
+notice = Notice(..., body_text=to_text(본문_html))
+```
+
+- 문단과 `<br>`은 줄바꿈이 되고, 표는 한 행이 `1차 | 5. 6.(수) ~ 5. 13.(수) | 5. 21.(목) 14:00` 같은 한 줄이 됩니다. 합친 칸은 해당하는 행마다 되풀이합니다.
+- 취소선이 그어진 글은 버립니다. 이미 끝났거나 바뀐 내용이기 때문입니다.
+- 표에 신청기간 칸이 있으면 활동(`Offering`)을 차수마다 하나씩 만듭니다. 기간이 모두 같아도 나눕니다. 신청기간이 표 밖에 한 번만 적혀 있으면 활동 하나에 일정 여러 개를 넣습니다.
+
 새 공지와 활동 선택은 에이전트로 처리합니다.
 
 ```python
@@ -74,16 +86,16 @@ from agent.runner import on_notice, on_select
 run = on_notice(notice, [(student, snapshot), ...], services, now, load=load, model=model_from_env(), known=offerings)
 run.offerings   # 저장할 활동
 run.steps       # 화면에 보여줄 활동 기록
-on_select(student, snapshot, offering, services, now)   # select 대신 쓰면 캘린더 일정까지 저장
+on_select(student, snapshot, offering, services, now, known=offerings)   # select 대신 쓰면 캘린더 일정까지 저장하고, 고른 활동끼리 겹치는지 알려줌
 ```
 
 공지가 바뀌거나 시간이 지났을 때는 아래 함수를 부릅니다. 바뀐 활동의 할 일과 일정을 고치고, 관련 있는 학생에게만 알립니다.
 
 | 언제 | 함수 |
 | --- | --- |
-| 이미 읽은 공지의 내용이 바뀜(`content_hash`가 다름) | `on_change(notice, 그 공지의 저장된 활동, people, services, now, load=load, model=...)` |
+| 이미 읽은 공지의 내용이 바뀜(`content_hash`가 다름) | `on_change(notice, 그 공지의 저장된 활동, people, services, now, load=load, model=..., known=저장된 활동 전체)` |
 | 같은 활동이 새 글로 다시 올라옴 | `on_notice(..., known=저장된 활동)` |
-| 정해진 시간마다(예: 1시간) | `check_deadlines(people, 저장된 활동, services, now, lead=학생이 정한 시간)` |
+| 정해진 시간마다(예: 1시간) | `check_deadlines(people, 저장된 활동, services, now, lead=학생이 정한 시간, point_deadline=학기 포인트 신청 마감)` |
 | JUMP 엑셀을 새로 올림 | `on_sync(student, 새 자료, 이전 자료, 저장된 활동, services, now)` → `(overview 결과, 기록)` |
 
 - `run.changes`에 이전 값과 바뀐 값이 있습니다. 화면에 그대로 보여주면 됩니다.
@@ -91,11 +103,27 @@ on_select(student, snapshot, offering, services, now)   # select 대신 쓰면 �
 - 캘린더 일정을 `student.events`로 다시 넣지 마세요. 자기 일정과 겹친다고 나옵니다.
 - `services`에는 `store`의 함수에 더해 `search_notices`, `upsert_calendar_event`, `delete_calendar_event`, `send_notification`이 있어야 합니다. 형식은 `agent/tools.py`의 `Services`, 예시는 `MemoryServices`입니다.
 - `known`에는 이미 저장한 활동을 넣습니다. 제목을 바꿔 다시 올린 공지를 알아보는 데 씁니다.
+- `known`과 `latest`에는 끝난 활동도 빼지 않고 넣습니다. 지난 회차가 끝났거나, 신청이 마감된 뒤 다른 날짜로 다시 모집하는 공지는 새 회차로 보고 다른 `program_key`를 줍니다. 제목에 연장, 변경, 추가 모집, 재안내가 있으면 같은 회차입니다. `program_key`의 길이는 정해져 있지 않으니 저장할 때 자르지 마세요.
+- `Offering`의 `repost`, `old_names`, `old_notices`는 공지끼리 이을 때 씁니다. 받은 그대로 저장하세요. JUMP에 처음 이름으로 올라온 기록도 `old_names`로 찾습니다.
+- 바뀐 공지에서 사라진 활동도 `run.offerings`에 그대로 들어 있습니다. 고른 학생에게는 한 번 알리고 할 일은 지우지 않습니다. `offering_id`는 공지에 줄이 늘거나 줄어도 바뀌지 않습니다.
+- 취소나 조기 마감 공지가 어느 차수를 말하는지 모르면 `outcome`이 `check_needed`이고 `run.offerings`는 비어 있을 수 있습니다. 고른 학생에게 확인을 부탁하며, 활동을 취소로 바꾸지 않습니다.
+- 한 차수를 고르면 같은 교육의 다른 차수는 알리지 않습니다. 화면에는 남고 `to_confirm`에 이미 고른 차수를 적습니다.
+- `claimed_points.value`가 비어 있고 `state`가 `check`이면 포인트를 주지만 점수가 적혀 있지 않은 공지입니다. 화면에는 `note`를 보여줍니다.
 - 같은 공지로 다시 불러도 알림과 할 일은 늘지 않지만 모델 비용은 다시 듭니다. 새 공지에만 부르세요.
 - `store`에는 `list_tasks(student_id, offering_id=None)`와 `upsert_task(task)`가 있어야 합니다. `agent/tasks.py`의 `MemoryStore`가 예시입니다.
 - 할 일은 `task_key`로 구분합니다. 같은 값이면 새로 만들지 않고 갱신하며, 학생이 완료하거나 취소한 할 일은 바꾸지 않습니다.
 - `JumpExcelError`의 메시지는 학생에게 그대로 보여줘도 됩니다.
 - 화면에서 점수를 다시 계산하지 않습니다.
+
+학생이 활동을 고른 뒤의 흐름에서 지킬 것입니다.
+
+- 신청을 마치면 `apply` 할 일을 `done`으로, 참여하지 않으면 `attend`를 `cancelled`로 바꿔 주세요. 신청한 활동만 포인트까지 따라갑니다.
+- `actions.to_confirm`은 신청 마감이 지났는데 신청했는지 모르는 활동입니다. 학생에게 그대로 물어보세요.
+- `Overview.warnings`는 이전보다 오래된 엑셀로 보일 때의 주의입니다. 이때는 새 할 일을 만들지 않습니다. 화면을 다시 그릴 때도 `overview(..., previous=바로 전에 올린 자료)`를 넣어야 같은 결과가 나옵니다.
+- `overview`와 `on_sync`는 해결된 할 일을 `done`으로 저장합니다. `actions.tasks`에는 아직 남은 할 일만 있습니다.
+- `snapshot`은 받은 그대로 저장하세요. `points_loaded`는 승인내역 엑셀을 올렸는지, `synced_at`은 언제 받은 자료인지 판단하는 데 씁니다. 학생이 입력한 `reject_reason`은 다음 자료에도 옮겨 적어 주세요.
+- `check_deadlines`에는 끝난 활동도 포함해 저장된 활동을 모두 넣으세요. 활동 뒤 할 일과 엑셀 요청도 여기서 알립니다. 밤 시간에 보낼지는 서버가 정합니다.
+- `send_notification`은 보낸 알림의 `notify_key`와 함께 `covers`의 키도 보낸 것으로 저장해 주세요. 나중에 그 키로 부르면 보내지 않고 `False`를 돌려줍니다.
 
 ## 개인정보
 

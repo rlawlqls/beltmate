@@ -29,8 +29,9 @@ from .rules import activity_name, belt_rule, belts_before, code_of, language_lev
 
 def next_belt(student: Student, snapshot: JumpSnapshot | None = None) -> tuple[Belt, list[Belt]]:
     """지금 채워야 할 벨트와, 목표까지 먼저 취득해야 하는 벨트."""
-    current = (snapshot.current_belt if snapshot else None) or student.current_belt
-    before = belts_before(current, student.target_belt)
+    # 프로필과 JUMP 자료 중 한쪽만 고쳤을 수 있어 더 높은 벨트를 따른다.
+    known = [student.current_belt, (snapshot.current_belt if snapshot else None) or "NONE"]
+    before = min((belts_before(belt, student.target_belt) for belt in known), key=len)
     return (before[0] if before else student.target_belt), before
 
 
@@ -193,7 +194,7 @@ class _Calculated:
     def status(self, student: Student) -> RequirementStatus:
         total_min, elective_min = self.rule["total_min"], self.rule["elective_min"]
         if self.since:
-            earned = sum(r.points for r in self.approved) if self.snapshot.points else None
+            earned = sum(r.points for r in self.approved) if self.snapshot.has_points else None
         else:
             earned = self.snapshot.total_points
         return _assemble(

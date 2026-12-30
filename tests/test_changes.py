@@ -185,7 +185,8 @@ def test_vanished_activity_is_not_assumed_cancelled():
     services = chosen()
     notice = NOTICES["221621"].model_copy(update={"title": "도서관 안내", "body_text": "방학 중 9시에 엽니다."})
     run, sent = change(notice, services)
-    assert run.outcome == "check_needed" and "찾지 못한 활동" in run.summary and not sent
+    assert run.outcome == "check_needed" and "찾지 못한 활동" in run.summary
+    assert [n.title.split(":")[0] for n in sent] == ["공지에서 찾을 수 없음"]
     assert {t.status for t in services.tasks.values()} == {"todo"}
 
 
@@ -258,7 +259,8 @@ def test_older_notice_read_late_changes_nothing():
 def test_deadline_reminder_is_sent_once():
     services = chosen()
     first = check_deadlines([B], COURSES, services, NOW)
-    assert not first.notified  # 아직 5일 남았다.
+    # 마감은 5일 남았지만 선착순 신청이 내일 열린다.
+    assert sorted(services.sent[k].title for k in first.notified) == ["신청 시작: 취업실전3(면접) 신청", "추천 활동: 취업실전1(입사지원서) 외 1개"]
     near = datetime(2027, 1, 3, 9)
     run = check_deadlines([B], COURSES, services, near)
     titles = sorted(services.sent[k].title for k in run.notified)

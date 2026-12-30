@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
 
 from .contracts import (
@@ -19,6 +20,7 @@ from .contracts import (
     Session,
     Student,
 )
+from .extract import _grades
 from .requirements import fills_of, requirement_status
 from .rules import activities, belt_rule, belts_before, code_of
 
@@ -27,21 +29,28 @@ _VERDICTS = ("RECOMMEND", "CHECK_NEEDED", "REFERENCE", "NOT_FIT", "CLOSED")
 _KINDS = {"required": 0, "elective": 1, "total": 2}
 
 
-def match(student: Student, snapshot: JumpSnapshot, offerings: list[Offering], now: datetime) -> list[MatchResult]:
-    """추천할 순서대로 돌려준다."""
+def match(
+    student: Student, snapshot: JumpSnapshot, offerings: list[Offering], now: datetime, chosen: Sequence[Offering] = ()
+) -> list[MatchResult]:
+    """추천할 순서대로 돌려준다. chosen은 학생이 이미 고른 활동이다."""
     status = requirement_status(student, snapshot)
-    results = [judge(student, snapshot, status, offering, now) for offering in offerings]
+    results = [judge(student, snapshot, status, offering, now, chosen) for offering in offerings]
     return sorted(results, key=_order)
 
 
 def judge(
-    student: Student, snapshot: JumpSnapshot, status: RequirementStatus, offering: Offering, now: datetime
+    student: Student, snapshot: JumpSnapshot, status: RequirementStatus, offering: Offering, now: datetime,
+    chosen: Sequence[Offering] = (),
 ) -> MatchResult:
     why: dict[str, list[str]] = {"requirement": [], "eligibility": [], "schedule": [], "deadline": []}
     confirm = list(offering.to_confirm)
     fill, requirement = _requirement(student, snapshot, status, offering, why["requirement"], confirm)
     eligibility = _eligibility(student, offering, why["eligibility"], confirm)
     schedule = _schedule(student, offering, now, why["schedule"], confirm)
+    if schedule != "fail" and (lines := overlaps(offering, chosen, now)):
+        # 고른 활동에 선정되지 않을 수도 있으므로 제외하지 않는다.
+        schedule = "unknown"
+        confirm += lines
     deadline = _deadline(offering, now, why["deadline"])
     checks = MatchChecks(requirement=requirement, eligibility=eligibility, schedule=schedule, deadline=deadline)
 
@@ -94,20 +103,21 @@ def _requirement(student, snapshot, status, offering, reasons, confirm) -> tuple
         return None, "fail"
 
     fills = fills_of(status, code, points or 0)
-    if points is None and offering.code_basis in ("none", "guess") and not offering.unread:
+    promised = offering.claimed_points.state == "check"  # 준다고는 적혀 있고 점수만 모른다.
+    no_points = points is None and offering.code_basis in ("none", "guess") and not promised
+    if no_points and not offering.unread:
         # 이름만 비슷하고 포인트 안내도 없으면 큰사람포인트 활동으로 보지 않는다.
         fills = []
     if not fills:
         later = _helps_later(student, belt, code)
         if later:
             confirm.append(f"지금 채울 {belt}이 아니라 다음 단계인 {later} 요건에 해당합니다.")
-        no_points = points is None and offering.code_basis in ("none", "guess")
         if no_points and (code == "UNKNOWN" or not offering.unread):
             reasons.append("큰사람포인트를 준다는 안내를 찾지 못했습니다.")
         elif status.total.need is None:
             reasons.append("총점을 몰라 이 활동이 필요한지 알 수 없습니다.")
             return None, "unknown"
-        elif points is None and total_short:
+        elif points is None and (total_short or promised and code == "UNKNOWN"):
             reasons.append("몇 점을 주는지 알 수 없습니다.")
             return None, "unknown"
         else:
@@ -187,6 +197,8 @@ def _eligibility(student: Student, offering: Offering, reasons: list[str], confi
         target = ", ".join(map(str, rule.grades))
         if student.grade is None:
             unknown(f"{target}학년 대상입니다. 내 학년을 입력해 주세요.")
+        elif student.grade not in rule.grades and rule.if_short and student.grade in (_grades(rule.if_short) or [student.grade]):
+            unknown(f"{target}학년이 먼저입니다. {student.grade}학년도 신청할 수 있는지 확인해 주세요: {rule.if_short}")
         elif student.grade not in rule.grades:
             reasons.append(f"{target}학년 대상이라 {student.grade}학년은 신청할 수 없습니다.")
             return "fail"
@@ -196,6 +208,9 @@ def _eligibility(student: Student, offering: Offering, reasons: list[str], confi
         elif student.registered_semesters < rule.min_registered_semesters:
             reasons.append(f"등록학기 {rule.min_registered_semesters}학기 이상이어야 합니다(현재 {student.registered_semesters}학기).")
             return "fail"
+    last, now_in = rule.max_registered_semesters, student.registered_semesters
+    if last and (now_in > last if now_in is not None else student.grade is None or student.grade * 2 > last):
+        unknown(f"등록학기 {last}학기까지 신청할 수 있습니다. 해당하는지 확인해 주세요.")
     if rule.enrollment:
         word = {"enrolled": "재학생", "leave": "휴학생"}[rule.enrollment]
         if student.enrollment is None:
@@ -206,7 +221,7 @@ def _eligibility(student: Student, offering: Offering, reasons: list[str], confi
     if rule.exclude_extra_semester and (student.registered_semesters or 0) > 8:
         unknown("초과학기 학생은 제외됩니다. 해당하는지 확인해 주세요.")
     if rule.exclude_graduating and (student.grade is None or student.grade >= 4):
-        unknown("졸업(예정)자는 제외됩니다. 해당하는지 확인해 주세요.")
+        unknown("졸업(예정)자나 수료생은 제외됩니다. 해당하는지 확인해 주세요.")
     for condition in rule.other:
         unknown(f"신청 조건을 확인해 주세요: {condition}")
     if result == "pass":
@@ -231,7 +246,7 @@ def _schedule(student: Student, offering: Offering, now: datetime, reasons: list
     for session in upcoming:
         found, sure = _clash(student, session)
         if found:
-            clashes.append(f"{session.date.month}/{session.date.day}({'월화수목금토일'[session.date.weekday()]}) {found}")
+            clashes.append(f"{_day(session.date)} {found}")
         unclear |= not sure
     if offering.attendance_rule == "choose_one" and len(clashes) < len(upcoming):
         if unclear or offering.sessions_state == "check":
@@ -253,6 +268,49 @@ def _schedule(student: Student, offering: Offering, now: datetime, reasons: list
     else:
         confirm.append("입력한 일정이 없어 겹치는지 확인하지 못했습니다.")
     return "pass"
+
+
+def overlaps(offering: Offering, chosen: Sequence[Offering], now: datetime) -> list[str]:
+    """이미 고른 다른 활동과 시간이 겹치면 활동마다 한 줄. 날짜와 시각이 확실한 회차만 본다."""
+    mine = _sure_times(offering, now)
+    lines = []
+    for other in chosen:
+        if other.program_key == offering.program_key or other.attendance_rule == "choose_one":
+            continue
+        theirs = _sure_times(other, now)
+        clashing = [start for start, end in mine if any(start < e and end > s for s, e in theirs)]
+        if not clashing or offering.attendance_rule == "choose_one" and len(clashing) < len(mine):
+            continue
+        days = sorted({start.date() for start in clashing})
+        lines.append(f"고른 활동 '{other.name}'과 시간이 겹칩니다: {', '.join(map(_day, days[:3]))}.")
+    return lines
+
+
+def _sure_times(offering: Offering, now: datetime) -> list[tuple[datetime, datetime]]:
+    if offering.cancelled or offering.attendance_rule == "none" or offering.sessions_state == "check":
+        return []
+    return [
+        (datetime.combine(s.date, s.start), datetime.combine(s.date, s.end))
+        for s in offering.sessions if s.start and s.end and _end(s) >= now
+    ]
+
+
+def blockers(student: Student, offering: Offering, now: datetime, applied: bool = False) -> dict[str, str]:
+    """고른 활동에 참여하기 어려운 학생 쪽 까닭. 신청을 마쳤으면 학년과 등록학기는 다시 따지지 않는다."""
+    if applied:
+        rule = offering.eligibility.model_copy(update={"grades": [], "min_registered_semesters": None})
+        offering = offering.model_copy(update={"eligibility": rule})
+    eligibility, schedule = [], []
+    found = {}
+    if _eligibility(student, offering, eligibility, []) == "fail":
+        found["eligibility"] = eligibility[-1]
+    if _schedule(student, offering, now, schedule, []) == "fail" and "겹칩니다" in schedule[-1]:
+        found["schedule"] = schedule[-1]
+    return found
+
+
+def _day(day: date) -> str:
+    return f"{day.month}/{day.day}({'월화수목금토일'[day.weekday()]})"
 
 
 def _end(session: Session) -> datetime:
@@ -296,16 +354,18 @@ def _deadline(offering: Offering, now: datetime, reasons: list[str]) -> Check:
             return "fail"
         return "unknown"
     if closes.value < now:
-        reasons.append(f"{say_when(closes.value)}에 신청이 끝났습니다.")
+        reasons.append(f"{say_deadline(closes.value)}에 신청이 끝났습니다.")
         return "fail"
     if opens.confirmed and opens.value > now:
-        reasons.append(f"{say_when(opens.value)}부터 {say_when(closes.value)}까지 신청할 수 있습니다.")
+        reasons.append(f"{say_when(opens.value)}부터 {say_deadline(closes.value)}까지 신청할 수 있습니다.")
     else:
-        reasons.append(f"{say_when(closes.value)}까지 신청할 수 있습니다.")
+        reasons.append(f"{say_deadline(closes.value)}까지 신청할 수 있습니다.")
     return "pass"
 
 
 def _too_old(offering: Offering, today: date) -> bool:
+    if offering.activity_end and offering.activity_end >= today:  # 몇 달 동안 하는 활동
+        return False
     limit = 14 if offering.kind == "survey" else 60
     return offering.posted_at is not None and (today - offering.posted_at).days > limit
 
@@ -313,3 +373,8 @@ def _too_old(offering: Offering, today: date) -> bool:
 def say_when(moment: datetime) -> str:
     clock = "" if moment.time() in (time(0), time(23, 59)) else f" {moment:%H:%M}"
     return f"{moment.month}월 {moment.day}일({'월화수목금토일'[moment.weekday()]}){clock}"
+
+
+def say_deadline(moment: datetime) -> str:
+    """0시 마감은 전날 밤이 끝나는 때라고 말한다. 예: 12월 31일(목) 24:00"""
+    return f"{say_when(moment - timedelta(minutes=1))} 24:00" if moment.time() == time(0) else say_when(moment)

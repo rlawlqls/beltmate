@@ -136,7 +136,12 @@ class JumpSnapshot(Model):
     total_is_estimate: bool = False
     book_count: int | None = None
     points: list[PointRecord] = []
+    points_loaded: bool = False  # 승인내역을 읽었는지. 읽었는데 비어 있는 것과 안 올린 것을 구분한다.
     belt_items: list[BeltItem] = []
+
+    @property
+    def has_points(self) -> bool:
+        return self.points_loaded or bool(self.points)
 
 
 # --- 이수 현황 (A → B) ----------------------------------------------------
@@ -225,7 +230,9 @@ class Session(Model):
 class Eligibility(Model):
     found: bool = False
     grades: list[int] = []
+    if_short: str = ""  # 인원이 모자라면 다른 학년도 받는다는 문장
     min_registered_semesters: int | None = None
+    max_registered_semesters: int | None = None
     enrollment: Literal["enrolled", "leave"] | None = None
     exclude_extra_semester: bool = False
     exclude_graduating: bool = False
@@ -278,6 +285,10 @@ class Offering(Model):
     posted_at: date | None = None
     source_url: str = ""
     extracted_by: Literal["rules", "llm", "manual"] = "rules"
+    # 아래 셋은 공지끼리 이을 때 채운다. 받은 그대로 저장한다.
+    repost: bool = False  # 제목에 연장, 변경, 추가 모집, 재안내처럼 앞선 공지를 잇는 말이 있는지
+    old_names: list[str] = []  # 앞선 공지에서 쓴 이름
+    old_notices: list[str] = []  # 이 활동을 알린 앞선 공지 번호
 
 
 # --- 판단 결과 (A → B) ----------------------------------------------------
@@ -355,9 +366,10 @@ class CalendarEvent(Model):
 
 
 class Notification(Model):
-    """같은 notify_key는 한 번만 보낸다."""
+    """같은 notify_key는 한 번만 보낸다. 보낸 알림의 covers에 있는 키도 보낸 것으로 친다."""
 
     notify_key: str
+    covers: list[str] = []  # 이 알림이 함께 알린 활동별 마감과 신청 시작
     student_id: str
     level: Literal["now", "digest"]  # now: 바로, digest: 하루 한 번 모아서
     title: str

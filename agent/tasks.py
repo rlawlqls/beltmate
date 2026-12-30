@@ -6,6 +6,7 @@ from datetime import datetime, time, timedelta
 from typing import Protocol
 
 from .contracts import MatchResult, Offering, Student, Task
+from .match import blockers
 
 REVIEW_DAYS = 14  # 매뉴얼: 포인트는 신청 후 2주 안에 승인
 # 다시 계산해도 바꾸면 안 되는 값
@@ -46,17 +47,45 @@ def activity_end(offering: Offering) -> datetime | None:
     """활동이 끝나는 때. 날짜가 확실하지 않으면 None."""
     if offering.attendance_rule == "none":
         return offering.apply_close_at.value if offering.apply_close_at.confirmed else None
-    if not offering.sessions or offering.sessions_state == "check":
-        return None
-    last = max(offering.sessions, key=lambda s: (s.date, s.end or time(23, 59)))
-    return datetime.combine(last.date, last.end or time(23, 59))
+    last = max(offering.sessions, key=lambda s: (s.date, s.end or time(23, 59)), default=None)
+    if last and offering.sessions_state != "check":
+        return datetime.combine(last.date, last.end or time(23, 59))
+    # 몇 달 동안 하는 활동은 끝나는 날만 적혀 있기도 하다.
+    if offering.activity_end and (last is None or offering.activity_end >= last.date):
+        return datetime.combine(offering.activity_end, time(23, 59))
+    return None
+
+
+def by_program(tasks: list[Task]) -> dict[str, list[Task]]:
+    """고른 활동마다 할 일을 모은다. 모두 취소했거나 참여를 취소한 활동은 뺀다."""
+    groups: dict[str, list[Task]] = {}
+    for task in tasks:
+        if task.program_key:
+            groups.setdefault(task.program_key, []).append(task)
+    return {
+        key: mine for key, mine in groups.items()
+        if any(t.status != "cancelled" for t in mine) and not any(t.type == "attend" and t.status == "cancelled" for t in mine)
+    }
+
+
+def applied(mine: list[Task]) -> bool:
+    """신청을 마쳤거나 신청이 따로 없는 활동인지."""
+    return all(t.status == "done" for t in mine if t.type == "apply")
+
+
+def checked(mine: list[Task]) -> bool:
+    """포인트 확인을 끝냈거나 그만둔 활동인지. 기록이 안 보여도 다시 묻지 않는다."""
+    return any(t.type == "check_point" and t.status != "todo" for t in mine)
 
 
 def tasks_for_selection(student: Student, offering: Offering, result: MatchResult, now: datetime) -> list[Task]:
     """활동 하나를 고르면 신청 → 서류 → 참여 → 포인트 확인까지의 할 일을 만든다."""
     if result.verdict == "CLOSED":
         raise ValueError("취소된 활동입니다." if offering.cancelled else "신청이 끝난 활동입니다.")
-    return path_tasks(student, offering, result, now)
+    apply, *rest = path_tasks(student, offering, result, now)
+    # 고를 때 이미 있던 문제를 적어 두면 check_deadlines가 새로 생긴 문제만 알릴 수 있다.
+    apply.reason = " ".join([apply.reason, *blockers(student, offering, now).values()])
+    return [apply, *rest]
 
 
 def path_tasks(student: Student, offering: Offering, result: MatchResult, now: datetime) -> list[Task]:
@@ -88,15 +117,18 @@ def path_tasks(student: Student, offering: Offering, result: MatchResult, now: d
         )
     if offering.attendance_rule != "none":
         end = activity_end(offering)
-        first_session = min(offering.sessions, key=lambda s: (s.date, s.start or time(0))) if end else None
-        count = f" ({len(offering.sessions)}회)" if end and len(offering.sessions) > 1 else ""
+        sure = offering.sessions if offering.sessions_state != "check" else []
+        first_session = min(sure, key=lambda s: (s.date, s.start or time(0)), default=None)
+        choose = offering.attendance_rule == "choose_one"
+        count = f" ({len(sure)}개 중 하나)" if choose else f" ({len(sure)}회)"
+        count = count if len(sure) > 1 else ""
         tasks.append(
             make(
                 "attend", f"{offering.name} 참여{count}",
                 open_at=datetime.combine(first_session.date, first_session.start or time(0)) if first_session else None,
                 due_at=end, priority=4,
                 reason="모든 회차에 참여해야 포인트를 받습니다." if offering.attendance_rule == "all" and count
-                else "" if end else "활동 날짜를 공지에서 확인해 주세요.",
+                else "" if sure else "활동 날짜를 공지에서 확인해 주세요.",
             )
         )
     tasks.append(point_task(student, offering, now))
@@ -135,6 +167,11 @@ def cancel_tasks(store: TaskStore, tasks: list[Task], reason: str) -> list[str]:
     for task in todo:
         store.upsert_task(task.model_copy(update={"status": "cancelled", "reason": reason}))
     return [t.task_key for t in todo]
+
+
+def finish_tasks(store: TaskStore, tasks: list[Task]) -> None:
+    for task in tasks:
+        store.upsert_task(task.model_copy(update={"status": "done"}))
 
 
 def save(store: TaskStore, tasks: list[Task]) -> dict[str, list[str]]:

@@ -2,7 +2,7 @@ from datetime import date, datetime, time
 
 import pytest
 
-from agent.kdate import days_between, find_clock_range, find_moments, find_window, weekly_days
+from agent.kdate import days_between, find_clock_range, find_clocks, find_moments, find_months, find_window, find_windows, weekly_days
 
 POSTED = date(2026, 12, 30)
 
@@ -49,3 +49,36 @@ def test_clock_ranges():
 def test_weekly_days():
     days = days_between(date(2027, 1, 12), date(2027, 1, 28), weekly_days("매주 화,목 15:00~17:00"))
     assert [d.day for d in days] == [12, 14, 19, 21, 26, 28]
+
+
+@pytest.mark.parametrize("text", ["2027.05.14.(금)", "2027-05-14", "27.5.14.", "’27. 5. 14.", "2027년 5월 14일 금요일"])
+def test_year_attached_to_the_month(text):
+    assert [m.day for m in find_moments(text, POSTED)] == [date(2027, 5, 14)]
+
+
+@pytest.mark.parametrize("text", ["버전 1.12.3", "063-270-1234", "학점 4.3/4.5", "26-2학기 1-3", "3.75점"])
+def test_numbers_that_are_not_dates(text):
+    assert find_moments(text, POSTED) == []
+
+
+def test_days_listed_without_the_month():
+    assert [m.day.day for m in find_moments("1. 12.(화), 13.(수), 18.(월)", POSTED)] == [12, 13, 18]
+    assert [m.day.day for m in find_moments("1.15.(금)/1.22.(금) /1.29.(금)", POSTED)] == [15, 22, 29]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("오후 12시 ~ 1시50분", [(time(12), time(13, 50))]),
+        ("오후 2~4시", [(time(14), time(16))]),
+        ("1차(13:00-13:50), 2차(14:00-14:50)", [(time(13), time(13, 50)), (time(14), time(14, 50))]),
+    ],
+)
+def test_every_clock_range(text, expected):
+    assert [(c.start, c.end) for c in find_clocks(text)] == expected
+
+
+def test_every_window_and_month_range():
+    text = "1차: 1.4.(월) ~ 1.6.(수) 18:00 / 2차: 1.11.(월) ~ 1.13.(수) 18:00"
+    assert [w.closes.day.day for w in find_windows(text, POSTED)] == [6, 13]
+    assert find_months("2027년 1월 ~ 6월", POSTED) == (date(2027, 1, 1), date(2027, 6, 30))
