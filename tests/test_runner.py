@@ -65,7 +65,7 @@ def test_title_only_post_is_found_on_the_school_board():
     (note,) = services.sent.values()
     assert note.student_id == "na" and "외 2개" in note.title and note.url.endswith("/221621/detailView.do")
     # 내일 열리는 선착순이라 바로 알린다.
-    assert note.level == "now" and "신청 시작: 12월 31일(목) 10:00" in note.body
+    assert note.level == "now" and "신청은 12월 31일(목) 10:00부터" in note.body
 
 
 def test_attachment_is_opened_only_when_points_are_missing():

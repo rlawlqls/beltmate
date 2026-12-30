@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from itertools import count, groupby
 from time import perf_counter
 
+from .assistant import tell
 from .changes import URGENT, compare_offerings, for_chosen, for_recommended, new_documents, say_sessions
 from .contracts import (
     AgentRun, AgentStep, CalendarEvent, JumpSnapshot, MatchResult, Notice, Notification, Offering, OfferingChange, RequirementStatus,
@@ -614,28 +615,32 @@ def _recommend(
         (o, m) for o in offerings if o.program_key not in touched and _LOST not in o.to_confirm and not sibling(o, chosen)
         for m in [judge(student, snapshot, status, o, now, chosen)] if m.verdict == "RECOMMEND"
     ]
+    # 이미 고르거나 관심 없다고 한 활동은 말에서도 뺀다.
+    left = [o for o in group if o.program_key not in touched and not sibling(o, chosen)]
+    messages = tell(student, snapshot, left, now, chosen)
+    if not messages:
+        return
+    title = "추천 활동"
+    if not results and messages[0].role == "required" and not messages[0].quiet:
+        # 꼭 필요한 활동은 확인할 것이 남았거나 일정이 겹쳐도 놓치지 않게 알린다.
+        rows = [(o, judge(student, snapshot, status, o, now, chosen)) for o in offerings if o in left and _LOST not in o.to_confirm]
+        results = [(o, m) for o, m in rows if m.role == "required" and m.verdict != "CLOSED" and (m.verdict == "CHECK_NEEDED" or m.checks.schedule == "fail")]
+        title, tail = "확인이 필요한 필수 활동", f"check:{tail}"
     if not results:
         return
     # 공지에 든 활동 전체로 정한다. 재공지되거나 일부가 마감돼도 같은 값이라 다시 알리지 않는다.
     key = min(o.program_key for o in group)
-    log.notify(services, _notification(student, status, results, key, tail, now, lead), "추천 대상 학생입니다.")
-
-
-_KIND = {"required": "필수", "elective": "선택", "total": "총점"}
+    log.notify(services, _notification(student, status, results, key, tail, now, lead, title, messages[0].text), "추천 대상 학생입니다.")
 
 
 def _notification(
-    student: Student, status: RequirementStatus, results: list[tuple[Offering, MatchResult]], key: str, tail: str, now: datetime, lead: timedelta
+    student: Student, status: RequirementStatus, results: list[tuple[Offering, MatchResult]], key: str, tail: str, now: datetime, lead: timedelta,
+    title: str, body: str,
 ) -> Notification:
     offering, first = min(results, key=lambda x: x[1].apply_close_at or datetime.max)
     more = f" 외 {len(results) - 1}개" if len(results) > 1 else ""
-    closes, fill = first.apply_close_at, first.fills
-    lines = [f"{fill.belt} {_KIND[fill.kind]} '{fill.label}'에 도움이 됩니다."] if fill else []
+    closes = first.apply_close_at
     opens = first.apply_open_at if first.apply_open_at and first.apply_open_at > now else None
-    if opens:
-        lines.append(f"신청 시작: {say_when(opens)}")
-    if closes:
-        lines.append(f"신청 마감: {say_deadline(closes)}")
     closing = [(o, m) for o, m in results if m.apply_close_at and m.apply_close_at - now <= lead]
     # 선착순은 마감일보다 신청이 열리는 때가 중요하다.
     opening = offering.first_come and (opens - now <= lead if opens else not closing)
@@ -653,7 +658,7 @@ def _notification(
         covers += [_due_key(student, o.program_key, "opens", opens) for o, m in results if opens and m.apply_open_at == opens]
     return Notification(
         notify_key=f"{student.student_id}:{key}:{tail}", covers=covers, student_id=student.student_id, level=level,
-        title=f"추천 활동: {offering.name}{more}", body=" ".join([*lines, *first.warnings]), url=offering.source_url,
+        title=f"{title}: {offering.name}{more}", body=body, url=offering.source_url,
     )
 
 

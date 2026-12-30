@@ -2,6 +2,8 @@
 
 python -m agent demo
 python -m agent run
+python -m agent start
+python -m agent talk --busy "2027-01-08 09:00~12:00 아르바이트"
 python -m agent poster
 python -m agent status 벨트이수현황.xlsx 포인트승인내역.xlsx --current BLUE --target RED
 """
@@ -15,14 +17,16 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from .contracts import AgentRun, EventEntry, JumpSnapshot, Notice, RequirementStatus, Student
+from .assistant import LABELS, briefing, tell
+from .contracts import AgentRun, EventEntry, JumpSnapshot, Notice, Preference, RequirementStatus, Student
 from .fetch import FetchError, load
 from .jump_excel import JumpExcelError, build_snapshot
 from .llm import ModelError, load_env, model_from_env
-from .pipeline import Overview, overview, read_notices, select
+from .pipeline import Overview, latest, overview, read_notices, select
 from .readers import read_file
 from .requirements import requirement_status
 from .runner import on_change, on_notice, on_select
+from .start import read_profile, start
 from .tasks import MemoryStore
 from .tools import MemoryServices
 
@@ -155,6 +159,63 @@ def run_agent(now: datetime, live: bool) -> None:
     _show_sent(services)
 
 
+def talk(people: list[tuple[str, Student, JumpSnapshot]], now: datetime) -> None:
+    """예시 공지가 오늘 올라왔다고 보고, 비서가 학생에게 하는 말을 보여준다."""
+    rows = [_example("notices", "career.json"), *_example("notices", "rounds.json"), *_example("notices", "notices.json")]
+    # 취업진로처 글은 제목뿐이라 같은 내용의 교내공지에서 읽는다.
+    notices = [Notice(**r) for r in rows if r.get("body_text") or r.get("images")]
+    offerings = latest([o for e in read_notices(notices, model=model_from_env()) for o in e.offerings])
+    print(f"기준 시각 {now:%Y-%m-%d %H:%M} · 예시 공지 {len(notices)}개")
+    for label, student, snapshot in people:
+        messages = tell(student, snapshot, offerings, now)
+        said = briefing(messages, checked=len(notices))
+        print(f"\n{'=' * 60}\n{label}\n\n{said.text}")
+        for message in [*said.important, *said.points]:
+            print(f"\n[{message.label}]\n{message.text}")
+            print("  " + " ".join(f"[{b.label}]" for b in message.buttons))
+        if said.others:
+            print("\n알리지 않은 공지")
+            for message in said.others:
+                print(f"  {LABELS[message.role]} · {message.name}\n      {' '.join(message.lines[1:])}")
+
+
+def _talk(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    taste = dict(preference=Preference(avoid_days=args.avoid, like_time=args.like))
+    saved = None if args.example else read_profile()
+    if args.example or not args.files and not saved:
+        people = []
+        for data in (_example("students", n) for n in ("da.json", "ga.json", "na.json")):
+            student = Student(**{**data["student"], **taste, "events": [*data["student"]["events"], *args.busy]})
+            people.append((data["label"], student, JumpSnapshot(**data["snapshot"])))
+        talk(people, args.now)
+        return 0
+    if not saved and not args.target:
+        parser.error("먼저 python -m agent start로 내 정보를 입력하거나 --target을 적어 주세요.")
+    mine = saved.student.model_dump() if saved else {"student_id": "local"}
+    given = dict(current_belt=args.current, target_belt=args.target, grade=args.grade, events=args.busy)
+    student = Student(**{**mine, **taste, **{k: v for k, v in given.items() if v is not None}})
+    files = args.files or [Path(f) for f in saved.files]
+    snapshot = build_snapshot([f.read_bytes() for f in files], args.now, student.current_belt) if files else JumpSnapshot(
+        synced_at=args.now, origin="manual", current_belt=student.current_belt)
+    if not files:
+        print("JUMP 엑셀이 없어 이미 채운 항목을 모릅니다. python -m agent start에서 넣어 주세요.")
+    talk([(f"내 정보 · 목표 {student.target_belt}", student, snapshot)], args.now)
+    return 0
+
+
+def _busy(text: str) -> EventEntry:
+    found = re.fullmatch(r"\s*(\d{4}-\d\d-\d\d)\s+(\d\d?:\d\d)\s*[~-]\s*(\d\d?:\d\d)\s*(.*)", text)
+    if not found:
+        raise argparse.ArgumentTypeError('"2027-01-08 09:00~12:00 아르바이트"처럼 적어 주세요.')
+    try:
+        start, end = (datetime.strptime(f"{found[1]} {clock}", "%Y-%m-%d %H:%M") for clock in (found[2], found[3]))
+    except ValueError:
+        raise argparse.ArgumentTypeError("없는 날짜나 시각입니다.") from None
+    if end <= start:
+        raise argparse.ArgumentTypeError("끝나는 시각이 시작보다 늦어야 합니다.")
+    return EventEntry(start=start, end=end, label=found[4] or "내 일정")
+
+
 def read_poster(path: Path | None) -> int:
     """이미지 하나만 읽어 본다. 모델을 한 번만 부르므로 키를 처음 확인할 때 좋다."""
     model = model_from_env()
@@ -202,6 +263,17 @@ def main() -> int:
     agent = commands.add_parser("run", help="에이전트를 네 가지 상황에서 실행")
     agent.add_argument("--now", type=datetime.fromisoformat, default=datetime(2026, 12, 30, 15))
     agent.add_argument("--live", action="store_true", help="포스터와 첨부를 학교 서버에서 받아 읽기")
+    commands.add_parser("start", help="처음 시작하기. 내 정보를 한 번 입력한다")
+    speak = commands.add_parser("talk", help="비서가 하는 말 보기. start를 했거나 JUMP 엑셀을 넣으면 내 자료로 본다")
+    speak.add_argument("files", nargs="*", type=Path)
+    speak.add_argument("--example", action="store_true", help="내 정보가 있어도 가상 학생으로 보기")
+    speak.add_argument("--now", type=datetime.fromisoformat, default=datetime(2026, 12, 30, 15))
+    speak.add_argument("--current", choices=["NONE", *BELTS])
+    speak.add_argument("--target", choices=BELTS)
+    speak.add_argument("--grade", type=int)
+    speak.add_argument("--busy", type=_busy, action="append", default=[], help='내 일정. "2027-01-08 09:00~12:00 아르바이트"')
+    speak.add_argument("--avoid", choices=["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"], action="append", default=[], help="피하고 싶은 요일")
+    speak.add_argument("--like", choices=["morning", "afternoon", "evening"], help="좋아하는 시간대")
     poster = commands.add_parser("poster", help="AI 모델로 포스터 하나만 읽어 보기")
     poster.add_argument("file", nargs="?", type=Path, help="이미지나 PDF. 없으면 예시 공지의 포스터를 학교 서버에서 받는다")
     read = commands.add_parser("status", help="JUMP 엑셀로 남은 요건 보기")
@@ -217,6 +289,22 @@ def main() -> int:
     if args.command == "run":
         run_agent(args.now, args.live)
         return 0
+    if args.command == "start":
+        try:
+            start()
+        except (EOFError, KeyboardInterrupt):
+            print("\n저장하지 않고 멈췄습니다.", file=sys.stderr)
+            return 1
+        except (ValueError, OSError) as error:
+            print(error, file=sys.stderr)
+            return 1
+        return 0
+    if args.command == "talk":
+        try:
+            return _talk(args, parser)
+        except (JumpExcelError, OSError, ValueError) as error:
+            print(f"파일을 읽지 못했습니다: {error}", file=sys.stderr)
+            return 1
     if args.command == "poster":
         try:
             return read_poster(args.file)

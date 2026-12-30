@@ -2,10 +2,10 @@
 
 import io
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 from xml.sax.saxutils import escape
 
-from agent.contracts import JumpSnapshot, Student
+from agent.contracts import JumpSnapshot, Notice, PointRecord, Student
 from agent.jump_excel import build_snapshot
 
 NOW = datetime(2026, 12, 30, 15, 0)
@@ -118,3 +118,20 @@ def notices() -> dict[str, "Notice"]:
 
     path = Path(__file__).parent.parent / "examples" / "notices" / "notices.json"
     return {row["notice_id"]: Notice(**row) for row in json.loads(path.read_text(encoding="utf-8"))}
+
+
+ROUNDS = ["1. 7.(목) 14:00~16:00", "1. 8.(금) 10:00~12:00", "1. 9.(토) 14:00~16:00"]
+
+
+def rounds_notice(title="면접 심화교육 참여자 모집 안내", times=ROUNDS, target="모집대상: 재학생\n", key="s1", points="큰사람포인트 30점\n", **changes) -> Notice:
+    """차수마다 활동이 하나씩 생기는 가상 공지."""
+    rows = "\n".join(f"{i}차 | 12. 29.(화) ~ 1. 5.(화) 17:00 | {t}" for i, t in enumerate(times, 1))
+    base = dict(notice_id=key, url=f"https://example.com/{key}", title=title, department="취업진로지원과", posted_at=date(2026, 12, 29),
+                body_text=f"{target}{points}차수 | 신청기간 | 교육일시\n{rows}")
+    return Notice(**{**base, **changes})
+
+
+def record(name, submitted="2026-07-14", status="approved", **changes) -> PointRecord:
+    """전에 받은 포인트 기록."""
+    return PointRecord(**{**dict(point_id=name + submitted, category="취업지원프로그램", program_name=name, points=30, status=status,
+                                 submitted_at=submitted, decided_at=submitted), **changes})

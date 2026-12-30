@@ -1231,9 +1231,17 @@ def _finish(offering: Offering, notice: Notice, bundle: Bundle, kind: OfferingKi
     postponed = _POSTPONED.search(bundle.text)
     if postponed and offering.sessions:
         offering.sessions_state = "check"
+    limited = _FOR_FOREIGN.search(notice.title)
+    if limited and not _WITH_FOREIGN.search(notice.title) and not any("유학생" in o or "외국인" in o for o in offering.eligibility.other):
+        offering.eligibility.other.append("외국인 유학생 대상")
     offering.warnings = _warnings(offering, bundle)
     offering.to_confirm = _to_confirm(offering, bundle)
     return offering
+
+
+# 대상 칸 없이 제목에만 적기도 한다. 유학생을 돕는 활동은 누구나 할 수 있다.
+_FOR_FOREIGN = re.compile(r"외국인|유학생")
+_WITH_FOREIGN = re.compile(r"멘토|튜터|버디|도우미|서포터|교류|내국인|재학생")
 
 
 def _closed_title(title: str) -> bool:
